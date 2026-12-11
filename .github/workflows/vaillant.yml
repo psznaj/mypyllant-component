@@ -53,6 +53,7 @@ jobs:
             echo "Fork is already at $current or later than candidate $version"
             exit 0
           fi
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git rm -qr -- custom_components/mypyllant
           cp -a "$component" custom_components/mypyllant
           cp "$candidate/hacs.json" hacs.json
@@ -85,6 +86,7 @@ jobs:
           path: ${{ runner.temp }}
       - env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.prepare.outputs.version }}
           BASE_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
@@ -133,7 +135,9 @@ jobs:
           component=custom_components/mypyllant
           if [ -n "$RELEASE_TAG" ]; then
             python -c 'import json,re,sys; assert re.fullmatch(r"v\d+\.\d+\.\d+\.[1-9]\d*",sys.argv[1]); assert json.load(open(sys.argv[2]))["version"] == sys.argv[1]' "$RELEASE_TAG" "$component/manifest.json"
-            test "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$BASE_BRANCH")"
+            checked_out="$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)"
+            base_sha="$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse "origin/$BASE_BRANCH")"
+            test "$checked_out" = "$base_sha"
           fi
           python -B tools/restore_vaillant_telemetry.py "$component" --check
           requirement="$(python -c 'import json,sys; requirement,=json.load(open(sys.argv[1]))["requirements"]; print(requirement)' "$component/manifest.json")"
