@@ -1,0 +1,18 @@
+{
+  "v0.9.21": {
+    "commit": "29e9b77ea6eb07b19ea635745dd34177428bb8cd",
+    "requirements": [
+      "myPyllant==0.9.19"
+    ],
+    "sensor": "9505affa9f6c91d31db8ec0f0a7e329f3ddaa2e9d72c9d40838958a9e2d1ca27",
+    "coordinator": "a02e3f30e095da79a94c51ccaa70e7f6043368fbcd914208b9745c3fbf5f393a"
+  },
+  "v0.9.23": {
+    "commit": "9f0b35d25dd7992c67df82b7de388e0e900fbb07",
+    "requirements": [
+      "myPyllant==0.9.21"
+    ],
+    "sensor": "971653f5a894b69da8b62c3b88b85f15be221ded926754ddcbafefc5ee1d4f31",
+    "coordinator": "2dfeebbb5d312388156f36ec38db78304d6578f11548dfe5d344db81ba6490b0"
+  }
+}
