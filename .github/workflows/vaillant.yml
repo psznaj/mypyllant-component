@@ -2,17 +2,10 @@
 name: myPyllant fork
 
 on:
-  schedule:
-    - cron: "31 5 * * 2"
-  pull_request:
   workflow_dispatch:
-    inputs:
-      upstream_tag:
-        description: Stable upstream tag for a candidate. Blank selects the latest release.
-        type: string
-      release_tag:
-        description: Existing fork tag to test and publish. Blank prepares a candidate.
-        type: string
+  pull_request:
+    branches:
+      - codex/test-vaillant-workflow-20261211
 
 permissions:
   contents: read
@@ -22,7 +15,7 @@ env:
 
 jobs:
   prepare:
-    if: vars.VAILLANT_FORK_REPOSITORY == github.repository && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.release_tag))
+    if: vars.VAILLANT_FORK_REPOSITORY == github.repository && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/test-vaillant-workflow-20261211'
     runs-on: ubuntu-latest
     container: python:3.14-bookworm
     timeout-minutes: 15
@@ -32,9 +25,52 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Set up synthetic upstream release for this test job
+        run: |
+          set -eu
+          fixture="$(mktemp -d "$RUNNER_TEMP/vaillant-fixture.XXXXXX")"
+          git -C "$fixture" init --quiet
+          git -C "$fixture" fetch --quiet --no-tags --depth=1 https://github.com/signalkraft/mypyllant-component.git refs/tags/v0.9.23
+          fixture_base="$(git -C "$fixture" rev-parse 'FETCH_HEAD^{commit}')"
+          test "$fixture_base" = 9f0b35d25dd7992c67df82b7de388e0e900fbb07
+          git -C "$fixture" checkout --quiet --detach FETCH_HEAD
+          python - "$fixture" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+
+          root = Path(sys.argv[1]) / "custom_components/mypyllant"
+          manifest = root / "manifest.json"
+          data = json.loads(manifest.read_bytes())
+          assert data["version"] == "v0.9.23"
+          assert not (root / "energy.py").exists()
+          data["version"] = "v0.9.24"
+          manifest.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+          const = root / "const.py"
+          const.write_bytes(const.read_bytes() + b"\n# TEST FIXTURE: benign upstream change for the draft workflow exercise.\n")
+          PY
+          git -C "$fixture" add -- custom_components/mypyllant/manifest.json custom_components/mypyllant/const.py
+          git -C "$fixture" -c user.name='CI fixture' -c user.email='fixture@example.invalid' commit --quiet -m 'Simulate stable upstream v0.9.24'
+          git -C "$fixture" tag v0.9.24
+
+          # Only the fixture URL and the latest-release reply are redirected inside this job.
+          printf 'GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=url.file://%s.insteadOf\nGIT_CONFIG_VALUE_0=https://github.com/signalkraft/mypyllant-component.git\n' "$fixture" >>"$GITHUB_ENV"
+          fixture_bin="$fixture/fixture-bin"
+          mkdir "$fixture_bin"
+          cat >"$fixture_bin/curl" <<'SH'
+          #!/bin/sh
+          if [ "$#" -eq 4 ] && [ "$4" = 'https://api.github.com/repos/signalkraft/mypyllant-component/releases/latest' ]; then
+            printf '%s\n' '{"tag_name":"v0.9.24"}'
+          else
+            exec /usr/bin/curl "$@"
+          fi
+          SH
+          chmod +x "$fixture_bin/curl"
+          printf '%s\n' "$fixture_bin" >>"$GITHUB_PATH"
+          printf 'TEST fixture built from real upstream v0.9.23 (%s) with a local-only v0.9.24 tag.\n' "$fixture_base"
       - id: candidate
         env:
-          REQUESTED_TAG: ${{ inputs.upstream_tag }}
+          REQUESTED_TAG: ""
         run: |
           set -eu
           tag="$REQUESTED_TAG"
@@ -88,11 +124,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.prepare.outputs.version }}
-          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+          BASE_BRANCH: codex/test-vaillant-workflow-20261211
         run: |
           set -eu
           [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+\.[1-9][0-9]*$ ]]
-          branch="upstream/$VERSION"
+          branch="codex/test-vaillant-candidate-$VERSION"
           existing="$(gh pr list --state open --head "$branch" --base "$BASE_BRANCH" --json number --jq '.[0].number // empty')"
           if [ -n "$existing" ]; then
             echo "Review PR #$existing already exists"
@@ -111,71 +147,23 @@ jobs:
           else
             git push origin "HEAD:refs/heads/$branch"
           fi
-          gh pr create --draft --head "$branch" --base "$BASE_BRANCH" --title "Prepare myPyllant $VERSION" \
-            --body "Prepared from the public upstream release. The isolated patch and HA telemetry checks passed. Review the candidate before merging and publishing."
+          gh pr create --draft --head "$branch" --base "$BASE_BRANCH" --title "[TEST ONLY] Prepare myPyllant $VERSION" \
+            --body "Do not merge. Automated draft PR exercise against an isolated test base. The source is upstream v0.9.23 plus a synthetic v0.9.24 tag and a benign marker. The candidate passed the regression tests and verified all eight space-heating and DHW telemetry attributes in an isolated Home Assistant instance. Codex prepared the synthetic fixture and test workflow and checked the results."
 
   verify:
-    if: vars.VAILLANT_FORK_REPOSITORY == github.repository && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.release_tag))
+    if: vars.VAILLANT_FORK_REPOSITORY == github.repository && github.event_name == 'pull_request' && github.base_ref == 'codex/test-vaillant-workflow-20261211'
     runs-on: ubuntu-latest
     container: python:3.14-bookworm
     timeout-minutes: 15
-    outputs:
-      sha: ${{ steps.release_asset.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
           fetch-depth: 0
           persist-credentials: false
-      - env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          BASE_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
+      - run: |
           set -eu
           component=custom_components/mypyllant
-          if [ -n "$RELEASE_TAG" ]; then
-            python -c 'import json,re,sys; assert re.fullmatch(r"v\d+\.\d+\.\d+\.[1-9]\d*",sys.argv[1]); assert json.load(open(sys.argv[2]))["version"] == sys.argv[1]' "$RELEASE_TAG" "$component/manifest.json"
-            checked_out="$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)"
-            base_sha="$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse "origin/$BASE_BRANCH")"
-            test "$checked_out" = "$base_sha"
-          fi
           python -B tools/restore_vaillant_telemetry.py "$component" --check
           requirement="$(python -c 'import json,sys; requirement,=json.load(open(sys.argv[1]))["requirements"]; print(requirement)' "$component/manifest.json")"
           python -m pip install "homeassistant==$HA_VERSION" "$requirement"
           python -B tools/check_vaillant_runtime.py "$component" --ha-version "$HA_VERSION"
-      - id: release_asset
-        if: inputs.release_tag != ''
-        run: |
-          set -eu
-          git -c safe.directory="$GITHUB_WORKSPACE" -c core.autocrlf=false archive --format=zip --output="$RUNNER_TEMP/mypyllant-component.zip" HEAD:custom_components/mypyllant
-          sha="$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)"
-          echo "sha=$sha" >>"$GITHUB_OUTPUT"
-      - if: inputs.release_tag != ''
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: vaillant-release
-          path: ${{ runner.temp }}/mypyllant-component.zip
-          if-no-files-found: error
-
-  publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
-    needs: verify
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: vaillant-release
-          path: ${{ runner.temp }}
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          TESTED_SHA: ${{ needs.verify.outputs.sha }}
-        run: |
-          set -eu
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+\.[1-9][0-9]*$ ]]
-          actual="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)"
-          test "$actual" = "$TESTED_SHA"
-          gh release create "$RELEASE_TAG" "$RUNNER_TEMP/mypyllant-component.zip" \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --title "$RELEASE_TAG"
