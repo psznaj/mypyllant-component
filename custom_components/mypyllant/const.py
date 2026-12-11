@@ -75,3 +75,5 @@ WEEKDAYS_TO_RFC5545 = {
     "sunday": "SU",
 }
 RFC5545_TO_WEEKDAYS = {v: k for k, v in WEEKDAYS_TO_RFC5545.items()}
+
+# TEST FIXTURE: benign upstream change for the draft workflow exercise.

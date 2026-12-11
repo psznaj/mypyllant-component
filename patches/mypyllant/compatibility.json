@@ -14,5 +14,13 @@
     ],
     "sensor": "971653f5a894b69da8b62c3b88b85f15be221ded926754ddcbafefc5ee1d4f31",
     "coordinator": "2dfeebbb5d312388156f36ec38db78304d6578f11548dfe5d344db81ba6490b0"
+  },
+  "v0.9.24": {
+    "commit": "6a537e4e535bc5f45f6942b38bcd7b7f132ef679",
+    "requirements": [
+      "myPyllant==0.9.21"
+    ],
+    "sensor": "971653f5a894b69da8b62c3b88b85f15be221ded926754ddcbafefc5ee1d4f31",
+    "coordinator": "2dfeebbb5d312388156f36ec38db78304d6578f11548dfe5d344db81ba6490b0"
   }
 }
