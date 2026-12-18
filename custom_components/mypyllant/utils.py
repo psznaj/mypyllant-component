@@ -23,6 +23,8 @@ from custom_components.mypyllant.const import (
 from myPyllant.const import DEFAULT_HOLIDAY_DURATION
 from myPyllant.http_client import AuthenticationFailed
 
+from .holiday import supports_holiday_setpoint
+
 if typing.TYPE_CHECKING:
     from custom_components.mypyllant.coordinator import SystemCoordinator
     from myPyllant.api import MyPyllantAPI
@@ -134,8 +136,7 @@ class HolidayEntity(SystemCoordinatorEntity):
 
     @property
     def default_holiday_setpoint(self) -> float | None:
-        # Only VRC700 controllers support a setpoint during holidays
-        if not self.system.control_identifier.is_vrc700:
+        if not supports_holiday_setpoint(self.coordinator.api, self.system):
             return None
         return self.config.options.get(
             OPTION_DEFAULT_HOLIDAY_SETPOINT, DEFAULT_HOLIDAY_SETPOINT

@@ -46,6 +46,7 @@
           "holiday_duration": "Domyślny czas trwania wakacji w dniach",
           "time_program_overwrite": "Kontrola temperatury nadpisuje program czasowy zamiast ustawiać szybkie weto",
           "default_holiday_setpoint": "Domyślna temperatura wakacyjna",
+          "tli_holiday_setpoint": "Nastawa temperatury w trybie wakacyjnym TLI",
           "manual_cooling_duration": "Domyślny czas trwania ręcznego chłodzenia w dniach",
           "country": "Kraj",
           "brand": "Marka",

@@ -11,13 +11,67 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 from types import ModuleType, SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from zoneinfo import ZoneInfo
 
 from awesomeversion import AwesomeVersion
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import EntityPlatform
+from myPyllant.enums import ControlIdentifier, DHWCurrentSpecialFunction, DHWOperationMode
 from myPyllant.models import DeviceData, DeviceDataBucket
+
+
+async def check_native_holiday(holiday, switch, water_heater):
+    api = object.__new__(holiday.TLIHolidayAPI)
+    api.aiohttp_session = MagicMock()
+    api.get_system_api_base = AsyncMock(return_value="https://example.test/tli")
+    api.get_authorized_headers = dict
+    warsaw = ZoneInfo("Europe/Warsaw")
+    start = datetime(2026, 12, 18, 19, tzinfo=warsaw)
+    end = start + timedelta(days=7)
+    dhw = SimpleNamespace(
+        current_special_function=DHWCurrentSpecialFunction.HOLIDAY,
+        is_cylinder_boosting=False,
+        operation_mode_dhw=DHWOperationMode.TIME_CONTROLLED,
+        time_program_dhw={"monday": []},
+        time_program_circulation_pump={"monday": []},
+        extra_fields={},
+    )
+    system = SimpleNamespace(
+        id="fixture", control_identifier=ControlIdentifier.TLI, timezone=warsaw,
+        zones=[SimpleNamespace(general=SimpleNamespace(holiday_planned=False))],
+        domestic_hot_water=[dhw],
+    )
+    assert holiday.supports_holiday_setpoint(api, system)
+    assert not holiday.supports_holiday_setpoint(object(), system)
+    await api.set_holiday(system, start, end, 18)
+    api.aiohttp_session.post.assert_called_once_with(
+        "https://example.test/tli/holiday",
+        json={
+            "startDateTime": "2026-12-18T18:00:00.000Z",
+            "endDateTime": "2026-12-25T18:00:00.000Z",
+            "setpoint": 18,
+        },
+        headers={},
+    )
+    coordinator = SimpleNamespace(
+        data=[system], api=api, _refresh_session=AsyncMock(),
+        async_request_refresh_delayed=AsyncMock(),
+    )
+    config = SimpleNamespace(options={"default_holiday_setpoint": 18})
+    away = switch.SystemHolidaySwitch(0, coordinator, config)
+    await away.async_turn_on()
+    assert api.aiohttp_session.post.call_args.kwargs["json"]["setpoint"] == 18
+    await away.async_turn_off()
+    api.aiohttp_session.delete.assert_called_once_with("https://example.test/tli/holiday", headers={})
+    assert coordinator.async_request_refresh_delayed.await_count == 2
+    dhw_entity = water_heater.DomesticHotWaterEntity(0, 0, coordinator, {})
+    assert dhw_entity.current_operation == DHWOperationMode.TIME_CONTROLLED.display_value
+    assert dhw_entity.extra_state_attributes["current_special_function"] == "HOLIDAY"
+    dhw.current_special_function = DHWCurrentSpecialFunction.REGULAR
+    assert dhw_entity.extra_state_attributes["current_special_function"] == "REGULAR"
+    assert dhw_entity.extra_state_attributes["time_program_dhw"] == dhw.time_program_dhw
+    print("Native TLI holiday: UTC dates, 18 C, cancellation and DHW readback")
 
 
 async def check(component, expected_ha):
@@ -34,6 +88,11 @@ async def check(component, expected_ha):
     package.__path__ = [str(component.parent)]
     with patch.dict(sys.modules, {"custom_components": package}):
         from custom_components.mypyllant import energy, sensor
+
+        if (component / "holiday.py").is_file():
+            from custom_components.mypyllant import holiday, switch, water_heater
+
+            await check_native_holiday(holiday, switch, water_heater)
 
     if Path(sensor.__file__).resolve().parent != component:
         raise RuntimeError("Imported mypyllant from outside the candidate")

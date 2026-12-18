@@ -44,6 +44,7 @@ from .const import (
     OPTION_UPDATE_INTERVAL,
     OPTION_DEFAULT_HOLIDAY_DURATION,
     OPTION_DEFAULT_HOLIDAY_SETPOINT,
+    OPTION_TLI_HOLIDAY_SETPOINT,
     DEFAULT_HOLIDAY_SETPOINT,
     OPTION_FETCH_RTS,
     DEFAULT_FETCH_RTS,
@@ -136,6 +137,7 @@ OPTIONS_SCHEMA = vol.Schema(
             OPTION_DEFAULT_HOLIDAY_SETPOINT,
             default=DEFAULT_HOLIDAY_SETPOINT,
         ): vol.All(vol.Coerce(float), vol.Clamp(min=0, max=30)),
+        vol.Optional(OPTION_TLI_HOLIDAY_SETPOINT, default=False): bool,
         vol.Required(
             OPTION_DEFAULT_MANUAL_COOLING_DURATION,
             default=DEFAULT_MANUAL_COOLING_DURATION,

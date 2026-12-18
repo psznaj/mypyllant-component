@@ -81,6 +81,33 @@ def describe(component):
     return version[1], contract, source, hook_source, tree, sensor_class, imported, hooked
 
 
+def stage_holiday_patch(component, version):
+    """Preserve the optional TLI holiday protocol across fork releases."""
+    if version == "v0.9.21":
+        return False
+
+    patch_file = PATCH / "native_holiday.patch"
+    command = [
+        "git", "-c", "core.autocrlf=false", "apply", "--no-index", "--ignore-space-change", "-p3",
+    ]
+    # Upstream archives are staged inside the temporary repository used to fetch the tag.
+    # Ignore its Git metadata so apply interprets paths relative to the component.
+    environment = {**os.environ, "GIT_CEILING_DIRECTORIES": str(component.parent)}
+    already_applied = subprocess.run(
+        [*command, "--check", "--reverse", str(patch_file)],
+        cwd=component, env=environment, capture_output=True, text=True,
+    )
+    helper_present = (component / "holiday.py").is_file()
+    if already_applied.returncode == 0 and helper_present:
+        return False
+    result = subprocess.run(
+        [*command, str(patch_file)], cwd=component, env=environment, capture_output=True, text=True,
+    )
+    if result.returncode or not (component / "holiday.py").is_file():
+        raise PatchError(f"{version} changed the reviewed holiday integration: {result.stderr.strip()}")
+    return True
+
+
 def stage_patch(component, profiles=None):
     if profiles is None:
         profiles = json.loads((PATCH / "compatibility.json").read_bytes())
@@ -120,7 +147,8 @@ def stage_patch(component, profiles=None):
     missing_helper = not energy.exists()
     if missing_helper:
         energy.write_bytes(canonical)
-    return bool(insertions) or missing_helper
+    holiday_changed = stage_holiday_patch(component, version)
+    return bool(insertions) or missing_helper or holiday_changed
 
 
 def snapshot(root):
@@ -200,7 +228,7 @@ def restore(component, *, output=None, backup=None, check=False, profiles=None, 
                 cwd=candidate.parent, check=True,
             )
         if check and changed:
-            raise PatchError("Telemetry is missing. A tested restoration is available in dry-run mode")
+            raise PatchError("Telemetry is missing or the holiday patch is absent. A tested restoration is available in dry-run mode")
         if snapshot(component) != original:
             raise PatchError("The integration changed during validation")
         if output is not None:

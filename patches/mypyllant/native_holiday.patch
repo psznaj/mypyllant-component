@@ -1,0 +1,231 @@
+diff --git a/custom_components/mypyllant/__init__.py b/custom_components/mypyllant/__init__.py
+index f72fc7b1..aa80190b 100644
+--- a/custom_components/mypyllant/__init__.py
++++ b/custom_components/mypyllant/__init__.py
+@@ -43,9 +43,11 @@ from .const import (
+     SERVICE_EXPORT,
+     SERVICE_REPORT,
+     OPTION_UPDATE_INTERVAL_DAILY,
++    OPTION_TLI_HOLIDAY_SETPOINT,
+     DEFAULT_UPDATE_INTERVAL_DAILY,
+ )
+ from .coordinator import SystemCoordinator, DailyDataCoordinator
++from .holiday import TLIHolidayAPI
+ from .utils import RedactSecretsFilter, is_transient_login_error
+
+ _LOGGER = logging.getLogger(__name__)
+@@ -123,7 +125,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+     hass.data[DOMAIN][entry.entry_id] = {"recovery": recovery}
+
+     _LOGGER.debug("Creating API and logging in with %s in realm %s", username, country)
+-    api = MyPyllantAPI(
++    api_class = (
++        TLIHolidayAPI if entry.options.get(OPTION_TLI_HOLIDAY_SETPOINT) else MyPyllantAPI
++    )
++    api = api_class(
+         username=username, password=password, brand=brand, country=country
+     )
+     try:
+diff --git a/custom_components/mypyllant/climate.py b/custom_components/mypyllant/climate.py
+index d664e1f9..844b0b45 100644
+--- a/custom_components/mypyllant/climate.py
++++ b/custom_components/mypyllant/climate.py
+@@ -59,6 +59,7 @@ from custom_components.mypyllant.utils import (
+ )
+
+ from . import SystemCoordinator
++from .holiday import supports_holiday_setpoint
+ from .const import (
+     DEFAULT_TIME_PROGRAM_OVERWRITE,
+     DOMAIN,
+@@ -516,7 +517,7 @@ class ZoneClimate(CoordinatorEntity, ClimateEntity):
+             if not start:
+                 start = datetime.now(self.system.timezone)
+             end = start + timedelta(hours=duration_hours)
+-        if self.system.control_identifier.is_vrc700 and setpoint is None:
++        if setpoint is None and supports_holiday_setpoint(self.coordinator.api, self.system):
+             setpoint = self.config.options.get(
+                 OPTION_DEFAULT_HOLIDAY_SETPOINT, DEFAULT_HOLIDAY_SETPOINT
+             )
+diff --git a/custom_components/mypyllant/config_flow.py b/custom_components/mypyllant/config_flow.py
+index 4996dfa3..629a3a4d 100644
+--- a/custom_components/mypyllant/config_flow.py
++++ b/custom_components/mypyllant/config_flow.py
+@@ -44,6 +44,7 @@ from .const import (
+     OPTION_UPDATE_INTERVAL,
+     OPTION_DEFAULT_HOLIDAY_DURATION,
+     OPTION_DEFAULT_HOLIDAY_SETPOINT,
++    OPTION_TLI_HOLIDAY_SETPOINT,
+     DEFAULT_HOLIDAY_SETPOINT,
+     OPTION_FETCH_RTS,
+     DEFAULT_FETCH_RTS,
+@@ -136,6 +137,7 @@ OPTIONS_SCHEMA = vol.Schema(
+             OPTION_DEFAULT_HOLIDAY_SETPOINT,
+             default=DEFAULT_HOLIDAY_SETPOINT,
+         ): vol.All(vol.Coerce(float), vol.Clamp(min=0, max=30)),
++        vol.Optional(OPTION_TLI_HOLIDAY_SETPOINT, default=False): bool,
+         vol.Required(
+             OPTION_DEFAULT_MANUAL_COOLING_DURATION,
+             default=DEFAULT_MANUAL_COOLING_DURATION,
+diff --git a/custom_components/mypyllant/const.py b/custom_components/mypyllant/const.py
+index c71175ae..801ed335 100644
+--- a/custom_components/mypyllant/const.py
++++ b/custom_components/mypyllant/const.py
+@@ -14,6 +14,7 @@ OPTION_COUNTRY = "country"
+ OPTION_BRAND = "brand"
+ OPTION_TIME_PROGRAM_OVERWRITE = "time_program_overwrite"
+ OPTION_DEFAULT_HOLIDAY_SETPOINT = "default_holiday_setpoint"
++OPTION_TLI_HOLIDAY_SETPOINT = "tli_holiday_setpoint"
+ OPTION_FETCH_RTS = "fetch_rts"
+ OPTION_FETCH_MPC = "fetch_mpc"
+ OPTION_FETCH_CONNECTION_STATUS = "fetch_connection_status"
+diff --git a/custom_components/mypyllant/holiday.py b/custom_components/mypyllant/holiday.py
+new file mode 100644
+index 00000000..b045b3c5
+--- /dev/null
++++ b/custom_components/mypyllant/holiday.py
+@@ -0,0 +1,71 @@
++"""Native holiday temperature for opted-in TLI systems."""
++
++from datetime import datetime, timezone
++
++from aiohttp import ClientResponseError
++from myPyllant.api import MyPyllantAPI
++from myPyllant.enums import ControlIdentifier
++from myPyllant.models import System
++from myPyllant.utils import datetime_format, get_default_holiday_dates
++
++
++class TLIHolidayAPI(MyPyllantAPI):
++    """Use the app's temperature-aware holiday route for TLI systems."""
++
++    async def set_holiday(
++        self,
++        system: System,
++        start: datetime | None = None,
++        end: datetime | None = None,
++        setpoint: float | None = None,
++    ):
++        if system.control_identifier != ControlIdentifier.TLI or setpoint is None:
++            return await super().set_holiday(system, start, end, setpoint)
++
++        if not 0 <= setpoint <= 30:
++            raise ValueError("Holiday temperature must be between 0 and 30 °C")
++        start, end = get_default_holiday_dates(start, end, system.timezone)
++        if start.utcoffset() is None or end.utcoffset() is None:
++            raise ValueError("Holiday dates must include a time zone")
++        start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
++        if start >= end:
++            raise ValueError("Holiday start must be before its end")
++
++        base = await self.get_system_api_base(system, ControlIdentifier.TLI)
++        async with self.aiohttp_session.post(
++            f"{base}/holiday",
++            json={
++                "startDateTime": datetime_format(start, with_microseconds=True),
++                "endDateTime": datetime_format(end, with_microseconds=True),
++                "setpoint": setpoint,
++            },
++            headers=self.get_authorized_headers(),
++        ):
++            pass
++        # The coordinator reads the applied program back from the controller.
++        return system
++
++    async def cancel_holiday(self, system: System):
++        if system.control_identifier != ControlIdentifier.TLI:
++            return await super().cancel_holiday(system)
++
++        base = await self.get_system_api_base(system, ControlIdentifier.TLI)
++        try:
++            async with self.aiohttp_session.delete(
++                f"{base}/holiday", headers=self.get_authorized_headers()
++            ):
++                pass
++        except ClientResponseError as error:
++            if error.status not in (404, 405, 501):
++                raise
++            # Keep cancellation available for an existing legacy away period.
++            return await super().cancel_holiday(system)
++        return system
++
++
++def supports_holiday_setpoint(api: MyPyllantAPI, system: System) -> bool:
++    """Identify controllers that can set a native holiday temperature."""
++    identifier = system.control_identifier
++    return identifier.is_vrc700 or (
++        identifier == ControlIdentifier.TLI and isinstance(api, TLIHolidayAPI)
++    )
+diff --git a/custom_components/mypyllant/strings.json b/custom_components/mypyllant/strings.json
+index ccbd4c67..c460a8e7 100644
+--- a/custom_components/mypyllant/strings.json
++++ b/custom_components/mypyllant/strings.json
+@@ -77,6 +77,7 @@
+           "holiday_duration": "Default duration in days for away mode",
+           "time_program_overwrite": "Temperature controls overwrite time program instead of setting quick veto",
+           "default_holiday_setpoint": "Default temperature setpoint for away mode",
++          "tli_holiday_setpoint": "Use native holiday temperature on TLI controllers",
+           "manual_cooling_duration": "Default duration for manual cooling in days",
+           "dhw_legionella_protection_temperature": "Temperature above which legionella protection is considered active",
+           "country": "Country",
+diff --git a/custom_components/mypyllant/translations/en.json b/custom_components/mypyllant/translations/en.json
+index f5cc4047..2d1afab6 100644
+--- a/custom_components/mypyllant/translations/en.json
++++ b/custom_components/mypyllant/translations/en.json
+@@ -77,6 +77,7 @@
+           "holiday_duration": "Default duration in days for away mode",
+           "time_program_overwrite": "Temperature controls overwrite time program instead of setting quick veto",
+           "default_holiday_setpoint": "Default temperature setpoint for away mode",
++          "tli_holiday_setpoint": "Use native holiday temperature on TLI controllers",
+           "manual_cooling_duration": "Default duration for manual cooling in days",
+           "dhw_legionella_protection_temperature": "Temperature above which legionella protection is considered active",
+           "country": "Country",
+diff --git a/custom_components/mypyllant/translations/pl.json b/custom_components/mypyllant/translations/pl.json
+index b83de13c..02c67169 100644
+--- a/custom_components/mypyllant/translations/pl.json
++++ b/custom_components/mypyllant/translations/pl.json
+@@ -46,6 +46,7 @@
+           "holiday_duration": "Domyślny czas trwania wakacji w dniach",
+           "time_program_overwrite": "Kontrola temperatury nadpisuje program czasowy zamiast ustawiać szybkie weto",
+           "default_holiday_setpoint": "Domyślna temperatura wakacyjna",
++          "tli_holiday_setpoint": "Nastawa temperatury w trybie wakacyjnym TLI",
+           "manual_cooling_duration": "Domyślny czas trwania ręcznego chłodzenia w dniach",
+           "country": "Kraj",
+           "brand": "Marka",
+diff --git a/custom_components/mypyllant/utils.py b/custom_components/mypyllant/utils.py
+index a9a8acc8..004fe2fc 100644
+--- a/custom_components/mypyllant/utils.py
++++ b/custom_components/mypyllant/utils.py
+@@ -23,6 +23,8 @@ from custom_components.mypyllant.const import (
+ from myPyllant.const import DEFAULT_HOLIDAY_DURATION
+ from myPyllant.http_client import AuthenticationFailed
+
++from .holiday import supports_holiday_setpoint
++
+ if typing.TYPE_CHECKING:
+     from custom_components.mypyllant.coordinator import SystemCoordinator
+     from myPyllant.api import MyPyllantAPI
+@@ -134,8 +136,7 @@ class HolidayEntity(SystemCoordinatorEntity):
+
+     @property
+     def default_holiday_setpoint(self) -> float | None:
+-        # Only VRC700 controllers support a setpoint during holidays
+-        if not self.system.control_identifier.is_vrc700:
++        if not supports_holiday_setpoint(self.coordinator.api, self.system):
+             return None
+         return self.config.options.get(
+             OPTION_DEFAULT_HOLIDAY_SETPOINT, DEFAULT_HOLIDAY_SETPOINT
+diff --git a/custom_components/mypyllant/water_heater.py b/custom_components/mypyllant/water_heater.py
+index 02a7f307..079d5535 100644
+--- a/custom_components/mypyllant/water_heater.py
++++ b/custom_components/mypyllant/water_heater.py
+@@ -170,7 +170,9 @@ class DomesticHotWaterEntity(CoordinatorEntity, WaterHeaterEntity):
+
+     @property
+     def extra_state_attributes(self) -> Mapping[str, Any] | None:
++        active_function = self.domestic_hot_water.current_special_function
+         attr = {
++            "current_special_function": active_function.value if active_function is not None else None,
+             "time_program_dhw": self.domestic_hot_water.time_program_dhw,
+             "time_program_circulation_pump": self.domestic_hot_water.time_program_circulation_pump,
+         }

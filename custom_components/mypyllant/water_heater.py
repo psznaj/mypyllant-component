@@ -170,7 +170,9 @@ class DomesticHotWaterEntity(CoordinatorEntity, WaterHeaterEntity):
 
     @property
     def extra_state_attributes(self) -> Mapping[str, Any] | None:
+        active_function = self.domestic_hot_water.current_special_function
         attr = {
+            "current_special_function": active_function.value if active_function is not None else None,
             "time_program_dhw": self.domestic_hot_water.time_program_dhw,
             "time_program_circulation_pump": self.domestic_hot_water.time_program_circulation_pump,
         }

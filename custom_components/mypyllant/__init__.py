@@ -43,9 +43,11 @@ from .const import (
     SERVICE_EXPORT,
     SERVICE_REPORT,
     OPTION_UPDATE_INTERVAL_DAILY,
+    OPTION_TLI_HOLIDAY_SETPOINT,
     DEFAULT_UPDATE_INTERVAL_DAILY,
 )
 from .coordinator import SystemCoordinator, DailyDataCoordinator
+from .holiday import TLIHolidayAPI
 from .utils import RedactSecretsFilter, is_transient_login_error
 
 _LOGGER = logging.getLogger(__name__)
@@ -123,7 +125,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data[DOMAIN][entry.entry_id] = {"recovery": recovery}
 
     _LOGGER.debug("Creating API and logging in with %s in realm %s", username, country)
-    api = MyPyllantAPI(
+    api_class = (
+        TLIHolidayAPI if entry.options.get(OPTION_TLI_HOLIDAY_SETPOINT) else MyPyllantAPI
+    )
+    api = api_class(
         username=username, password=password, brand=brand, country=country
     )
     try:

@@ -59,6 +59,7 @@ from custom_components.mypyllant.utils import (
 )
 
 from . import SystemCoordinator
+from .holiday import supports_holiday_setpoint
 from .const import (
     DEFAULT_TIME_PROGRAM_OVERWRITE,
     DOMAIN,
@@ -516,7 +517,7 @@ class ZoneClimate(CoordinatorEntity, ClimateEntity):
             if not start:
                 start = datetime.now(self.system.timezone)
             end = start + timedelta(hours=duration_hours)
-        if self.system.control_identifier.is_vrc700 and setpoint is None:
+        if setpoint is None and supports_holiday_setpoint(self.coordinator.api, self.system):
             setpoint = self.config.options.get(
                 OPTION_DEFAULT_HOLIDAY_SETPOINT, DEFAULT_HOLIDAY_SETPOINT
             )
