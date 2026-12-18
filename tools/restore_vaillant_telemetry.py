@@ -90,16 +90,20 @@ def stage_holiday_patch(component, version):
     command = [
         "git", "-c", "core.autocrlf=false", "apply", "--no-index", "--ignore-space-change", "-p3",
     ]
+    # Upstream archives are staged inside the temporary repository used to fetch the tag.
+    # Ignore its Git metadata so apply interprets paths relative to the component.
+    environment = {**os.environ, "GIT_CEILING_DIRECTORIES": str(component.parent)}
     already_applied = subprocess.run(
         [*command, "--check", "--reverse", str(patch_file)],
-        cwd=component, capture_output=True, text=True,
+        cwd=component, env=environment, capture_output=True, text=True,
     )
-    if already_applied.returncode == 0:
+    helper_present = (component / "holiday.py").is_file()
+    if already_applied.returncode == 0 and helper_present:
         return False
     result = subprocess.run(
-        [*command, str(patch_file)], cwd=component, capture_output=True, text=True,
+        [*command, str(patch_file)], cwd=component, env=environment, capture_output=True, text=True,
     )
-    if result.returncode:
+    if result.returncode or not (component / "holiday.py").is_file():
         raise PatchError(f"{version} changed the reviewed holiday integration: {result.stderr.strip()}")
     return True
 
