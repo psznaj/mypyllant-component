@@ -33,7 +33,7 @@ def qualify(profiles, tag, commit, contract):
         return profiles
     for known in profiles.values():
         if all(known.get(key) == value for key, value in contract.items()):
-            return dict(profiles, **{tag: dict(commit=commit, **contract)})
+            return dict(profiles, **{tag: dict(known, commit=commit)})
     raise PatchError(f"{tag} {commit} needs a compatibility review. Observed {json.dumps(contract)}")
 
 

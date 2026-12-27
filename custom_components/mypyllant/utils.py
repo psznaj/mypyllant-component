@@ -21,7 +21,7 @@ from custom_components.mypyllant.const import (
     DEFAULT_MANUAL_COOLING_DURATION,
 )
 from myPyllant.const import DEFAULT_HOLIDAY_DURATION
-from myPyllant.http_client import AuthenticationFailed
+from myPyllant.http_client import AuthenticationFailed, AuthenticationFailedReason
 
 from .holiday import supports_holiday_setpoint
 
@@ -381,10 +381,15 @@ def is_transient_login_error(exc_info: BaseException) -> bool:
     myPyllant raises LoginEndpointInvalid for every error response of the login page, including
     server errors during outages of the myVAILLANT API, which shouldn't require a reauthentication.
     A login page without login form (i.e. a maintenance page) raises AuthenticationFailed before
-    any credentials were sent.
+    any credentials were sent. A rejected ALTCHA solution says nothing about the credentials either.
+    Neither does an error page: outages show "Invalid username or password" for valid credentials.
     """
     if isinstance(exc_info, AuthenticationFailed):
-        return str(exc_info) == "Could not get login URL"
+        return exc_info.reason in (
+            AuthenticationFailedReason.NO_LOGIN_FORM,
+            AuthenticationFailedReason.ALTCHA_FAILED,
+            AuthenticationFailedReason.ERROR_PAGE,
+        )
     cause = exc_info.__cause__
     return isinstance(cause, ClientResponseError) and (
         cause.status >= 500 or cause.status == 429

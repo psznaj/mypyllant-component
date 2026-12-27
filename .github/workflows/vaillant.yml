@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 env:
-  HA_VERSION: "2026.12.2"
+  HA_VERSION: "2026.12.3"
 
 jobs:
   prepare:
@@ -143,6 +143,10 @@ jobs:
           requirement="$(python -c 'import json,sys; requirement,=json.load(open(sys.argv[1]))["requirements"]; print(requirement)' "$component/manifest.json")"
           python -m pip install "homeassistant==$HA_VERSION" "$requirement"
           python -B tools/check_vaillant_runtime.py "$component" --ha-version "$HA_VERSION"
+      - name: Test dual-source telemetry and upstream regressions
+        run: |
+          python -m pip install uv==0.11.19
+          uv run --locked --no-default-groups --group test pytest -o addopts= tests/test_data_act.py tests/test_vaillant_energy.py tests/test_config_flow.py tests/test_quota_recovery.py tests/test_holiday.py
       - id: release_asset
         if: inputs.release_tag != ''
         run: |
