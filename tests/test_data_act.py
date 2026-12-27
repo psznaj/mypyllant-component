@@ -16,6 +16,7 @@ from myPyllant.data_act import (
     DataActExport,
     DataActRecord,
     DeviceSummary,
+    EnergyKey,
     EnergyReading,
 )
 from myPyllant.tests.utils import list_data_act_test_data, load_data_act_test_data
@@ -120,15 +121,49 @@ def test_statistic_slug() -> None:
 
 
 @pytest.mark.parametrize("test_data", DATA_ACT_TEST_DATA)
+@pytest.mark.parametrize("with_previous", [False, True])
 async def test_data_act_sensors(
     hass,
     mypyllant_aioresponses,
     mocked_api: MyPyllantAPI,
     test_data,
     tmp_path,
+    with_previous,
 ) -> None:
     hass.config.config_dir = str(tmp_path)
     export = fixture_export(test_data)
+    parsed = export.parse()
+    assert parsed.start is not None
+    if with_previous:
+        # A synthetic preceding baseline for the public full-day fixture, with
+        # zero increment between the final previous and first current reading.
+        first: dict[EnergyKey, EnergyReading] = {}
+        for reading in sorted(parsed.energy_readings, key=lambda r: r.timestamp):
+            first.setdefault(reading.key, reading)
+        previous_time = parsed.start.astimezone(datetime.UTC).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ) - datetime.timedelta(minutes=30)
+        previous = DataActExport(
+            system_ids=parsed.system_ids,
+            records=[
+                DataActRecord(
+                    topic="end-user-system-emf.inbound",
+                    timestamp=previous_time,
+                    message_value={
+                        "eventPayload": {
+                            "systemId": reading.system_id,
+                            "deviceSerialNumber": reading.device_serial_number,
+                            "ebusId": reading.ebus_id,
+                            "energyType": reading.energy_type,
+                            "operationMode": reading.operation_mode,
+                            "energyValue": reading.value,
+                        }
+                    },
+                )
+                for reading in first.values()
+            ],
+        )
+        store_export(tmp_path / "mypyllant", previous)
     store_export(tmp_path / "mypyllant", export)
 
     with (
@@ -159,6 +194,48 @@ async def test_data_act_sensors(
         ]
         assert statistic_ids
         assert all(valid_statistic_id(s) for s in statistic_ids)
+        assert any(
+            s.endswith("_data_act_daily_compressor_runtime") for s in statistic_ids
+        )
+        energy_points = {
+            c.args[1]["statistic_id"]: c.args[2]
+            for c in add_statistics.call_args_list
+            if "_data_act_daily_electrical_energy_" in c.args[1]["statistic_id"]
+        }
+        cop_points = {
+            c.args[1]["statistic_id"]: c.args[2]
+            for c in add_statistics.call_args_list
+            if "_data_act_daily_cop_" in c.args[1]["statistic_id"]
+        }
+        if with_previous:
+            assert len(energy_points) == 2
+            assert len(cop_points) == 2
+            day = parsed.start.astimezone(datetime.UTC).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            )
+            for mode in ("HEATING", "DOMESTIC_HOT_WATER"):
+                rows = next(
+                    v for k, v in energy_points.items() if k.endswith(mode.lower())
+                )
+                expected = (
+                    sum(
+                        parsed.energy_total(key)
+                        for key in parsed.energy_keys()
+                        if key[2] == "CONSUMED_ELECTRICAL_ENERGY" and key[3] == mode
+                    )
+                    / 1000
+                )
+                assert list(rows) == [
+                    {"start": day, "mean": expected, "min": expected, "max": expected}
+                ]
+                cop_rows = next(
+                    v for k, v in cop_points.items() if k.endswith(mode.lower())
+                )
+                assert cop_rows[0]["start"] == day
+                assert cop_rows[0]["mean"] > 0
+        else:
+            assert not energy_points
+            assert not cop_points
 
         states = {
             s.entity_id: s

@@ -49,15 +49,17 @@ jobs:
           python -B tools/check_vaillant_runtime.py "$component" --ha-version "$HA_VERSION"
           current="$(python -c 'import json; print(json.load(open("custom_components/mypyllant/manifest.json"))["version"])')"
           version="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$component/manifest.json")"
-          if python -c 'from awesomeversion import AwesomeVersion as V; import sys; raise SystemExit(0 if V(sys.argv[1]) <= V(sys.argv[2]) else 1)' "$version" "$current"; then
-            echo "Fork is already at $current or later than candidate $version"
-            exit 0
-          fi
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git rm -qr -- custom_components/mypyllant
           cp -a "$component" custom_components/mypyllant
           cp "$candidate/hacs.json" hacs.json
           cp "$candidate/patches/mypyllant/compatibility.json" patches/mypyllant/compatibility.json
+          # Exercise the exact candidate before even creating a draft PR.
+          uv run --locked --no-default-groups --group test python -c 'import json, os; from importlib.metadata import version; assert version("homeassistant") == os.environ["HA_VERSION"]; assert "myPyllant==" + version("myPyllant") in json.load(open("custom_components/mypyllant/manifest.json"))["requirements"]; import homeassistant; import pytest; raise SystemExit(pytest.main())' -p no:respx -o addopts= tests/test_data_act.py tests/test_vaillant_energy.py tests/test_vaillant_update.py tests/test_config_flow.py tests/test_quota_recovery.py tests/test_holiday.py
+          if python -c 'from awesomeversion import AwesomeVersion as V; import sys; raise SystemExit(0 if V(sys.argv[1]) <= V(sys.argv[2]) else 1)' "$version" "$current"; then
+            echo "Fork is already at $current or later than candidate $version; candidate regression tests passed"
+            exit 0
+          fi
           git add -- custom_components/mypyllant hacs.json patches/mypyllant/compatibility.json
           git diff --cached --check
           git diff --cached --binary >"$RUNNER_TEMP/vaillant.patch"
@@ -146,7 +148,7 @@ jobs:
       - name: Test dual-source telemetry and upstream regressions
         run: |
           # Import HA before pytest discovers plugins that might import httpx first.
-          uv run --locked --no-default-groups --group test python -c 'import homeassistant; import pytest; raise SystemExit(pytest.main())' -p no:respx -o addopts= tests/test_data_act.py tests/test_vaillant_energy.py tests/test_config_flow.py tests/test_quota_recovery.py tests/test_holiday.py
+          uv run --locked --no-default-groups --group test python -c 'import json, os; from importlib.metadata import version; assert version("homeassistant") == os.environ["HA_VERSION"]; assert "myPyllant==" + version("myPyllant") in json.load(open("custom_components/mypyllant/manifest.json"))["requirements"]; import homeassistant; import pytest; raise SystemExit(pytest.main())' -p no:respx -o addopts= tests/test_data_act.py tests/test_vaillant_energy.py tests/test_vaillant_update.py tests/test_config_flow.py tests/test_quota_recovery.py tests/test_holiday.py
       - id: release_asset
         if: inputs.release_tag != ''
         run: |
