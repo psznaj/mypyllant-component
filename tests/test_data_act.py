@@ -365,8 +365,7 @@ class TestHacsReloadContinuity:
             disabled = next(
                 e
                 for e in entries
-                if "earned_environment_energy" in e.entity_id
-                and "_data_act_" not in e.unique_id
+                if e.unique_id.endswith("_data_act_daily_max_compressor_frequency")
             )
             registry.async_update_entity(
                 disabled.entity_id, disabled_by=er.RegistryEntryDisabler.USER
