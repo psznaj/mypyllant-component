@@ -1,0 +1,249 @@
+diff --git a/custom_components/mypyllant/data_act.py b/custom_components/mypyllant/data_act.py
+index e530c46..758f829 100644
+--- a/custom_components/mypyllant/data_act.py
++++ b/custom_components/mypyllant/data_act.py
+@@ -13,7 +13,8 @@ import logging
+ import re
+ from collections.abc import Callable
+ from dataclasses import dataclass
+-from datetime import datetime, timedelta
++from datetime import UTC, datetime, timedelta
++from math import isfinite
+ from pathlib import Path
+ from typing import TYPE_CHECKING, Any
+
+@@ -243,6 +244,223 @@ def statistic_slug(*parts: str) -> str:
+     return re.sub(r"_+", "_", slug).strip("_")
+
+
++def complete_daily_meter_wh(
++    data: DataActData, key: EnergyKey, day: datetime
++) -> float | None:
++    """Use a previous-day baseline and a complete, monotonic UTC day's meter readings."""
++    previous = data.previous_energy_readings.get(key)
++    if previous is None:
++        return None
++    prior_hour = previous.timestamp.astimezone(UTC).replace(
++        minute=0, second=0, microsecond=0
++    )
++    if prior_hour != day - timedelta(hours=1):
++        return None
++    readings = sorted(
++        (reading for reading in data.energy_readings if reading.key == key),
++        key=lambda reading: reading.timestamp,
++    )
++    hours = {
++        reading.timestamp.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
++        for reading in readings
++    }
++    if hours != {day + timedelta(hours=hour) for hour in range(24)}:
++        return None
++    last = previous
++    if not isfinite(last.value) or last.value < 0:
++        return None
++    for reading in readings:
++        if (
++            not isfinite(reading.value)
++            or reading.value < last.value
++            or (reading.timestamp == last.timestamp and reading.value != last.value)
++        ):
++            return None
++        last = reading
++    return last.value - previous.value
++
++
++def expected_energy_keys(system: System, energy_type: str, mode: str) -> set[EnergyKey]:
++    return {
++        (system.id, device.device_serial_number, energy_type, mode)
++        for device in system.devices
++        if any(
++            (stream.value_type or stream.energy_type) == energy_type
++            and stream.operation_mode == mode
++            for stream in device.data
++        )
++    }
++
++
++def daily_electrical_and_cop(
++    data: DataActData, system: System, mode: str, day: datetime
++) -> tuple[float | None, float | None]:
++    """Return complete daily kWh and COP, using each active device once."""
++    electricity = expected_energy_keys(system, "CONSUMED_ELECTRICAL_ENERGY", mode)
++    if not electricity:
++        return None, None
++    electrical_values = [complete_daily_meter_wh(data, key, day) for key in electricity]
++    if any(value is None for value in electrical_values):
++        return None, None
++    consumed = sum(value for value in electrical_values if value is not None)
++    if consumed == 0:
++        return 0.0, None
++
++    direct = data.last_readings()
++    environment = expected_energy_keys(system, "EARNED_ENVIRONMENT_ENERGY", mode)
++    heat_meters = expected_energy_keys(system, "HEAT_GENERATED", mode)
++    if {key[:2] for key in heat_meters} != {key[:2] for key in electricity}:
++        return consumed / 1000, None
++    generated = 0.0
++    for key in heat_meters:
++        if key in direct:
++            sources = {key}
++        else:
++            electricity_key = (key[0], key[1], "CONSUMED_ELECTRICAL_ENERGY", mode)
++            environment_key = (key[0], key[1], "EARNED_ENVIRONMENT_ENERGY", mode)
++            sources = {electricity_key}
++            if environment_key in environment or environment_key in direct:
++                sources.add(environment_key)
++            if key not in data.energy_keys():
++                return consumed / 1000, None
++        values = [complete_daily_meter_wh(data, source, day) for source in sources]
++        if any(value is None for value in values):
++            return consumed / 1000, None
++        generated += sum(value for value in values if value is not None)
++    return consumed / 1000, round(generated / consumed, 2)
++
++
++@callback
++def async_import_daily_history(
++    hass: HomeAssistant,
++    data: DataActData,
++    system_coordinator: SystemCoordinator,
++) -> None:
++    """Record one point per completed export day, independently of the live API."""
++    if data.start is None or data.end is None:
++        return
++    start = data.start.astimezone(UTC)
++    end = data.end.astimezone(UTC)
++    if start.date() != end.date() or start.hour != 0 or end.hour != 23:
++        return
++    day = start.replace(hour=0, minute=0, second=0, microsecond=0)
++
++    def write_statistic(
++        parts: tuple[str, ...],
++        title: str,
++        value: float | None,
++        unit: str | None,
++        unit_class: str | None,
++    ) -> None:
++        if value is None or not isfinite(value):
++            return
++        statistic_id = f"{DOMAIN}:{statistic_slug(*parts)}"
++        try:
++            async_add_external_statistics(
++                hass,
++                StatisticMetaData(
++                    mean_type=StatisticMeanType.ARITHMETIC,
++                    has_sum=False,
++                    name=f"{title} (EU Data Act, daily UTC)",
++                    source=DOMAIN,
++                    statistic_id=statistic_id,
++                    unit_class=unit_class,
++                    unit_of_measurement=unit,
++                ),
++                [StatisticData(start=day, mean=value, min=value, max=value)],
++            )
++        except Exception:
++            _LOGGER.warning(
++                "Could not import daily EU Data Act statistic %s",
++                statistic_id,
++                exc_info=True,
++            )
++
++    for system_id in data.system_ids:
++        system = find_system(system_coordinator, system_id)
++        if system is None:
++            continue
++        for mode, label in (
++            ("HEATING", "Heating"),
++            ("DOMESTIC_HOT_WATER", "Domestic Hot Water"),
++        ):
++            energy, cop = daily_electrical_and_cop(data, system, mode, day)
++            system_prefix = (system_id, "data_act_daily")
++            write_statistic(
++                (*system_prefix, "electrical_energy", mode),
++                f"{home_name(system)} {label} Electrical Energy",
++                energy,
++                UnitOfEnergy.KILO_WATT_HOUR,
++                "energy",
++            )
++            write_statistic(
++                (*system_prefix, "cop", mode),
++                f"{home_name(system)} {label} COP",
++                cop,
++                None,
++                None,
++            )
++        for summary in data.device_summaries:
++            if summary.system_id != system_id:
++                continue
++            de_index, device = find_device(
++                system,
++                device_uuid=summary.device_id,
++                serial_number=summary.device_serial_number,
++            )
++            if device is None:
++                continue
++            device_prefix = (system_id, summary.device_id, "data_act_daily")
++            title = f"{home_name(system)} Device {de_index} {device.name_display}"
++            for key, label, value, unit, unit_class in (
++                (
++                    "compressor_runtime",
++                    "Compressor Runtime",
++                    _hours(summary.compressor_runtime),
++                    UnitOfTime.HOURS,
++                    "duration",
++                ),
++                (
++                    "compressor_runtime_heating",
++                    "Compressor Runtime Heating",
++                    _hours(summary.compressor_runtime_heating),
++                    UnitOfTime.HOURS,
++                    "duration",
++                ),
++                (
++                    "compressor_runtime_dhw",
++                    "Compressor Runtime DHW",
++                    _hours(summary.compressor_runtime_domestic_hot_water),
++                    UnitOfTime.HOURS,
++                    "duration",
++                ),
++                (
++                    "compressor_starts",
++                    "Compressor Starts",
++                    summary.compressor_starts,
++                    None,
++                    None,
++                ),
++                (
++                    "compressor_frequency_mean",
++                    "Compressor Frequency Mean",
++                    summary.compressor_frequency_mean,
++                    UnitOfFrequency.HERTZ,
++                    "frequency",
++                ),
++                (
++                    "compressor_frequency_max",
++                    "Compressor Frequency Max",
++                    summary.compressor_frequency_max,
++                    UnitOfFrequency.HERTZ,
++                    "frequency",
++                ),
++            ):
++                write_statistic(
++                    (*device_prefix, key), f"{title} {label}", value, unit, unit_class
++                )
++
++
+ @callback
+ def async_import_series_statistics(
+     hass: HomeAssistant,
+@@ -300,6 +518,10 @@ def async_import_series_statistics(
+                 statistic_id,
+                 exc_info=True,
+             )
++    try:
++        async_import_daily_history(hass, data, system_coordinator)
++    except Exception:
++        _LOGGER.warning("Could not import daily EU Data Act history", exc_info=True)
+
+
+ class DataActEntity(CoordinatorEntity[DataActCoordinator]):

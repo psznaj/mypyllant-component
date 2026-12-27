@@ -1,6 +1,7 @@
 import datetime
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -10,7 +11,13 @@ from homeassistant.components.sensor import SensorStateClass
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from myPyllant.api import MyPyllantAPI
-from myPyllant.data_act import DataActExport, DataActRecord
+from myPyllant.data_act import (
+    DataActData,
+    DataActExport,
+    DataActRecord,
+    DeviceSummary,
+    EnergyReading,
+)
 from myPyllant.tests.utils import list_data_act_test_data, load_data_act_test_data
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
@@ -29,10 +36,13 @@ from custom_components.mypyllant.const import (
     SERVICE_DATA_ACT_EXPORT,
 )
 from custom_components.mypyllant.data_act import (
+    SERIES_NAMES,
     DataActCoordinator,
+    async_import_daily_history,
+    complete_daily_meter_wh,
+    daily_electrical_and_cop,
     nightly_minute,
     parse_export,
-    SERIES_NAMES,
     statistic_slug,
     store_export,
     stored_exports,
@@ -421,3 +431,181 @@ async def test_import_series_statistics(hass, test_data) -> None:
     )
     assert len(statistics) == 24
     assert max(s["max"] for s in statistics) == max(v for _, v in values)
+
+
+DAILY_DAY = datetime.datetime(2026, 12, 14, tzinfo=datetime.UTC)
+ELECTRIC = "CONSUMED_ELECTRICAL_ENERGY"
+ENVIRONMENT = "EARNED_ENVIRONMENT_ENERGY"
+GENERATED = "HEAT_GENERATED"
+
+
+def daily_history_fixture():
+    devices = []
+    data = DataActData(
+        system_ids=["system"],
+        start=DAILY_DAY + datetime.timedelta(minutes=1),
+        end=DAILY_DAY + datetime.timedelta(hours=23, minutes=59),
+    )
+    for serial, co, dhw, environment_co, environment_dhw in (
+        ("outdoor", 10000, 4000, 22000, 8000),
+        ("indoor", 2000, 0, None, None),
+    ):
+        streams = []
+        for mode, consumed, environment in (
+            ("HEATING", co, environment_co),
+            ("DOMESTIC_HOT_WATER", dhw, environment_dhw),
+        ):
+            streams.append(
+                SimpleNamespace(
+                    value_type=GENERATED, energy_type=None, operation_mode=mode
+                )
+            )
+            for kind, delta in ((ELECTRIC, consumed), (ENVIRONMENT, environment)):
+                if delta is None:
+                    continue
+                streams.append(
+                    SimpleNamespace(
+                        value_type=kind, energy_type=None, operation_mode=mode
+                    )
+                )
+                key = ("system", serial, kind, mode)
+                data.previous_energy_readings[key] = EnergyReading(
+                    "system",
+                    serial,
+                    "ebus",
+                    kind,
+                    mode,
+                    DAILY_DAY - datetime.timedelta(minutes=30),
+                    100000,
+                )
+                for hour in range(24):
+                    data.energy_readings.append(
+                        EnergyReading(
+                            "system",
+                            serial,
+                            "ebus",
+                            kind,
+                            mode,
+                            DAILY_DAY + datetime.timedelta(hours=hour, minutes=30),
+                            100000 + (delta if hour == 23 else 0),
+                        )
+                    )
+        devices.append(
+            SimpleNamespace(
+                device_serial_number=serial,
+                device_uuid=serial,
+                name_display=serial,
+                data=streams,
+            )
+        )
+    data.device_summaries.append(
+        DeviceSummary(
+            system_id="system",
+            device_id="outdoor",
+            device_serial_number="outdoor",
+            ebus_id="ebus",
+            compressor_runtime=datetime.timedelta(hours=8),
+            compressor_runtime_heating=datetime.timedelta(hours=6),
+            compressor_runtime_domestic_hot_water=datetime.timedelta(hours=2),
+            compressor_starts=4,
+            compressor_frequency_mean=35,
+            compressor_frequency_max=55,
+        )
+    )
+    system = SimpleNamespace(
+        id="system", devices=devices, home=SimpleNamespace(home_name="Fixture")
+    )
+    return data, system
+
+
+def test_daily_energy_and_cop_uses_both_devices_and_explicit_zero():
+    data, system = daily_history_fixture()
+    assert daily_electrical_and_cop(data, system, "HEATING", DAILY_DAY) == (12.0, 2.83)
+    assert daily_electrical_and_cop(data, system, "DOMESTIC_HOT_WATER", DAILY_DAY) == (
+        4.0,
+        3.0,
+    )
+    assert (
+        complete_daily_meter_wh(
+            data, ("system", "indoor", ELECTRIC, "DOMESTIC_HOT_WATER"), DAILY_DAY
+        )
+        == 0
+    )
+
+
+@pytest.mark.parametrize(
+    "problem", ["first_export", "gap", "missing_hour", "reset", "missing_device"]
+)
+def test_daily_energy_does_not_invent_complete_day(problem):
+    data, system = daily_history_fixture()
+    key = ("system", "outdoor", ELECTRIC, "HEATING")
+    if problem == "first_export":
+        data.previous_energy_readings.clear()
+    elif problem == "gap":
+        data.previous_energy_readings[key].timestamp -= datetime.timedelta(days=1)
+    elif problem == "missing_hour":
+        data.energy_readings = [
+            r
+            for r in data.energy_readings
+            if not (r.key == key and r.timestamp.hour == 5)
+        ]
+    elif problem == "reset":
+        next(
+            r for r in data.energy_readings if r.key == key and r.timestamp.hour == 12
+        ).value = 1
+    else:
+        data.energy_readings = [r for r in data.energy_readings if r.key != key]
+    assert daily_electrical_and_cop(data, system, "HEATING", DAILY_DAY) == (None, None)
+
+
+def test_missing_thermal_meter_retains_electrical_energy():
+    data, system = daily_history_fixture()
+    data.previous_energy_readings.pop(("system", "outdoor", ENVIRONMENT, "HEATING"))
+    assert daily_electrical_and_cop(data, system, "HEATING", DAILY_DAY) == (12.0, None)
+
+
+async def test_daily_history_actual_recorder_metadata(hass):
+    data, system = daily_history_fixture()
+    coordinator = SimpleNamespace(data=[system])
+    with mock.patch(
+        "homeassistant.components.recorder.statistics.get_instance"
+    ) as get_instance:
+        async_import_daily_history(hass, data, coordinator)
+        async_import_daily_history(hass, data, coordinator)
+    calls = get_instance.return_value.async_import_statistics.call_args_list
+    ids = {c.args[0]["statistic_id"]: c for c in calls}
+    assert len(calls) == 2 * len(ids) == 20
+    expected = {
+        "system_data_act_daily_electrical_energy_heating": 12.0,
+        "system_data_act_daily_electrical_energy_domestic_hot_water": 4.0,
+        "system_data_act_daily_cop_heating": 2.83,
+        "system_data_act_daily_cop_domestic_hot_water": 3.0,
+        "system_outdoor_data_act_daily_compressor_runtime": 8.0,
+        "system_outdoor_data_act_daily_compressor_runtime_heating": 6.0,
+        "system_outdoor_data_act_daily_compressor_runtime_dhw": 2.0,
+        "system_outdoor_data_act_daily_compressor_starts": 4,
+        "system_outdoor_data_act_daily_compressor_frequency_mean": 35,
+        "system_outdoor_data_act_daily_compressor_frequency_max": 55,
+    }
+    for suffix, value in expected.items():
+        meta, stats = ids[f"{DOMAIN}:{suffix}"].args[:2]
+        assert meta["has_sum"] is False
+        assert list(stats) == [
+            {"start": DAILY_DAY, "mean": value, "min": value, "max": value}
+        ]
+    assert all(valid_statistic_id(key) for key in ids)
+
+
+async def test_first_export_imports_compressor_but_not_partial_daily_energy(hass):
+    data, system = daily_history_fixture()
+    data.previous_energy_readings.clear()
+    with mock.patch(
+        "homeassistant.components.recorder.statistics.get_instance"
+    ) as get_instance:
+        async_import_daily_history(hass, data, SimpleNamespace(data=[system]))
+    ids = [
+        c.args[0]["statistic_id"]
+        for c in get_instance.return_value.async_import_statistics.call_args_list
+    ]
+    assert len(ids) == 6
+    assert all("compressor_" in key for key in ids)
