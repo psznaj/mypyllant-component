@@ -6,7 +6,15 @@ from unittest import mock
 
 import pytest
 from homeassistant import data_entry_flow
-from homeassistant.components.recorder.statistics import valid_statistic_id
+from homeassistant.components.recorder.history import state_changes_during_period
+from homeassistant.components.recorder.statistics import (
+    StatisticData,
+    StatisticMetaData,
+    async_add_external_statistics,
+    async_list_statistic_ids,
+    statistics_during_period,
+    valid_statistic_id,
+)
 from homeassistant.components.sensor import SensorStateClass
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
@@ -21,6 +29,9 @@ from myPyllant.data_act import (
 )
 from myPyllant.tests.utils import list_data_act_test_data, load_data_act_test_data
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
+from pytest_homeassistant.components.recorder.common import (
+    async_recorder_block_till_done,
+)
 
 from custom_components.mypyllant.const import (
     DATA_ACT_KEEP_EXPORTS,
@@ -30,9 +41,14 @@ from custom_components.mypyllant.const import (
     ENERGY_SOURCE_DATA_ACT,
     OPTION_DATA_ACT_NIGHTLY,
     OPTION_ENERGY_SOURCE,
+    OPTION_FETCH_AMBISENSE_CAPABILITY,
     OPTION_FETCH_DATA_ACT,
     OPTION_FETCH_EEBUS,
+    OPTION_FETCH_ENERGY_MANAGEMENT,
+    OPTION_FETCH_MPC,
+    OPTION_FETCH_RTS,
     OPTION_REFRESH_ENERGY_NIGHTLY,
+    OPTION_UPDATE_INTERVAL,
     OPTION_UPDATE_INTERVAL_DAILY,
     SERVICE_DATA_ACT_EXPORT,
 )
@@ -120,18 +136,9 @@ def test_statistic_slug() -> None:
     assert 0 <= nightly_minute("entry") < 60
 
 
-@pytest.mark.parametrize("test_data", DATA_ACT_TEST_DATA)
-@pytest.mark.parametrize("with_previous", [False, True])
-async def test_data_act_sensors(
-    hass,
-    mypyllant_aioresponses,
-    mocked_api: MyPyllantAPI,
-    test_data,
-    tmp_path,
-    with_previous,
-) -> None:
-    hass.config.config_dir = str(tmp_path)
-    export = fixture_export(test_data)
+def store_fixture_exports(
+    directory: Path, export: DataActExport, with_previous: bool
+) -> DataActData:
     parsed = export.parse()
     assert parsed.start is not None
     if with_previous:
@@ -163,8 +170,26 @@ async def test_data_act_sensors(
                 for reading in first.values()
             ],
         )
-        store_export(tmp_path / "mypyllant", previous)
-    store_export(tmp_path / "mypyllant", export)
+        store_export(directory, previous)
+    store_export(directory, export)
+    return parsed
+
+
+@pytest.mark.parametrize("test_data", DATA_ACT_TEST_DATA)
+@pytest.mark.parametrize("with_previous", [False, True])
+async def test_data_act_sensors(
+    hass,
+    mypyllant_aioresponses,
+    mocked_api: MyPyllantAPI,
+    test_data,
+    tmp_path,
+    with_previous,
+) -> None:
+    hass.config.config_dir = str(tmp_path)
+    parsed = store_fixture_exports(
+        tmp_path / "mypyllant", fixture_export(test_data), with_previous
+    )
+    assert parsed.start is not None
 
     with (
         mypyllant_aioresponses(test_data),
@@ -291,6 +316,200 @@ async def test_data_act_sensors(
 
         await hass.config_entries.async_unload(config_entry.entry_id)
     await mocked_api.aiohttp_session.close()
+
+
+class TestHacsReloadContinuity:
+    @pytest.fixture
+    def mock_recorder_before_hass(self, recorder_db_url):
+        """Initialize the real recorder database URL before HA's test fixture."""
+
+    @pytest.mark.parametrize("test_data", DATA_ACT_TEST_DATA)
+    async def test_reload_preserves_options_entities_exports_and_recorder(
+        self, hass, recorder_mock, mypyllant_aioresponses, test_data, tmp_path
+    ) -> None:
+        """HACS retains the config entry; a fresh coordinator must reuse its history."""
+        hass.config.config_dir = str(tmp_path)
+        directory = tmp_path / "mypyllant"
+        parsed = store_fixture_exports(directory, fixture_export(test_data), True)
+        assert parsed.start is not None
+        day = parsed.start.astimezone(datetime.UTC).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        old_day = day - datetime.timedelta(days=30)
+        options = {
+            OPTION_UPDATE_INTERVAL: 1800,
+            OPTION_UPDATE_INTERVAL_DAILY: 7200,
+            OPTION_FETCH_EEBUS: True,
+            OPTION_FETCH_DATA_ACT: True,
+            OPTION_DATA_ACT_NIGHTLY: True,
+            OPTION_ENERGY_SOURCE: ENERGY_SOURCE_API,
+            OPTION_REFRESH_ENERGY_NIGHTLY: False,
+            OPTION_FETCH_MPC: False,
+            OPTION_FETCH_ENERGY_MANAGEMENT: False,
+            OPTION_FETCH_AMBISENSE_CAPABILITY: False,
+            OPTION_FETCH_RTS: True,
+        }
+        export_files = {p.name: p.read_bytes() for p in stored_exports(directory)}
+        start = dt_util.utcnow() - datetime.timedelta(hours=1)
+        with (
+            mypyllant_aioresponses(test_data),
+            mock.patch("myPyllant.api.MyPyllantAPI.get_data_act_export") as get_export,
+        ):
+            entry = config_entry_with_options(**options)
+            entry.add_to_hass(hass)
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+            await async_recorder_block_till_done(hass)
+            registry = er.async_get(hass)
+            entries = er.async_entries_for_config_entry(registry, entry.entry_id)
+            disabled = next(
+                e
+                for e in entries
+                if e.unique_id.endswith("_data_act_daily_max_compressor_frequency")
+            )
+            registry.async_update_entity(
+                disabled.entity_id, disabled_by=er.RegistryEntryDisabler.USER
+            )
+            entity_ids = {
+                e.unique_id: e.entity_id
+                for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+            }
+            for system_id in parsed.system_ids:
+                assert f"{DOMAIN}_{system_id}_home_data_act_export" in entity_ids
+                assert (
+                    f"{DOMAIN}_{system_id}_home_data_act_daily_heating_energy_efficiency"
+                    in entity_ids
+                )
+                assert (
+                    f"{DOMAIN}_{system_id}_home_data_act_daily_domestic_hot_water_energy_efficiency"
+                    in entity_ids
+                )
+            compressor = next(
+                summary
+                for summary in parsed.device_summaries
+                if summary.compressor_runtime is not None
+            )
+            runtime_unique_id = f"{DOMAIN}_{compressor.system_id}_device_{compressor.device_id}_data_act_daily_compressor_runtime"
+            runtime_id = entity_ids[runtime_unique_id]
+            assert float(hass.states.get(runtime_id).state) > 0
+            raw_before = await hass.async_add_executor_job(
+                state_changes_during_period, hass, start, None, runtime_id
+            )
+            assert raw_before[runtime_id]
+
+            all_metadata = await async_list_statistic_ids(hass)
+            history = [
+                m
+                for m in all_metadata
+                if m["source"] == DOMAIN and "_data_act_daily_" in m["statistic_id"]
+            ]
+            assert len(history) >= 10
+            api_energy = next(
+                m for m in all_metadata if m["source"] == DOMAIN and m["has_sum"]
+            )
+            history.append(api_energy)
+            # Seed old statistics outside the two stored export days. Reimport of the
+            # current export alone could not recreate these rows if history were lost.
+            for item in history:
+                metadata = StatisticMetaData(
+                    statistic_id=item["statistic_id"],
+                    source=item["source"],
+                    name=item["name"],
+                    mean_type=item["mean_type"],
+                    has_sum=item["has_sum"],
+                    unit_class=item["unit_class"],
+                    unit_of_measurement=item["statistics_unit_of_measurement"],
+                )
+                if item["has_sum"]:
+                    point = StatisticData(start=old_day, state=123.0, sum=123.0)
+                else:
+                    point = StatisticData(start=old_day, mean=1.0, min=1.0, max=1.0)
+                async_add_external_statistics(hass, metadata, [point])
+            await async_recorder_block_till_done(hass)
+            stat_ids = {item["statistic_id"] for item in history}
+            before = await recorder_mock.async_add_executor_job(
+                statistics_during_period,
+                hass,
+                old_day,
+                old_day + datetime.timedelta(hours=1),
+                stat_ids,
+                "hour",
+                None,
+                {"mean", "sum", "state"},
+            )
+            assert before.keys() == stat_ids
+            assert all(len(points) == 1 for points in before.values())
+            daily_ids = stat_ids - {api_energy["statistic_id"]}
+            daily_before = await recorder_mock.async_add_executor_job(
+                statistics_during_period,
+                hass,
+                day,
+                day + datetime.timedelta(days=1),
+                daily_ids,
+                "hour",
+                None,
+                {"mean"},
+            )
+            assert daily_before.keys() == daily_ids
+            assert all(len(points) == 1 for points in daily_before.values())
+
+            assert await hass.config_entries.async_reload(entry.entry_id)
+            await hass.async_block_till_done()
+            await async_recorder_block_till_done(hass)
+            assert (
+                dict(hass.config_entries.async_get_entry(entry.entry_id).options)
+                == options
+            )
+            assert {
+                e.unique_id: e.entity_id
+                for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+            } == entity_ids
+            disabled_after = registry.async_get(disabled.entity_id)
+            assert disabled_after is not None
+            assert disabled_after.disabled_by == er.RegistryEntryDisabler.USER
+            daily = hass.data[DOMAIN][entry.entry_id]["daily_data_coordinator"]
+            assert daily.update_interval == datetime.timedelta(hours=2)
+            assert daily.uses_data_act is False
+            assert (
+                hass.data[DOMAIN][entry.entry_id]["data_act_coordinator"].data
+                is not None
+            )
+            assert {
+                p.name: p.read_bytes() for p in stored_exports(directory)
+            } == export_files
+            get_export.assert_not_called()
+            raw_after = await hass.async_add_executor_job(
+                state_changes_during_period, hass, start, None, runtime_id
+            )
+            old_rows = {
+                (state.state, state.last_updated) for state in raw_before[runtime_id]
+            }
+            assert old_rows <= {
+                (state.state, state.last_updated) for state in raw_after[runtime_id]
+            }
+            after = await recorder_mock.async_add_executor_job(
+                statistics_during_period,
+                hass,
+                old_day,
+                old_day + datetime.timedelta(hours=1),
+                stat_ids,
+                "hour",
+                None,
+                {"mean", "sum", "state"},
+            )
+            assert after == before
+            daily_after = await recorder_mock.async_add_executor_job(
+                statistics_during_period,
+                hass,
+                day,
+                day + datetime.timedelta(days=1),
+                daily_ids,
+                "hour",
+                None,
+                {"mean"},
+            )
+            assert daily_after == daily_before
+            await hass.config_entries.async_unload(entry.entry_id)
 
 
 @pytest.mark.parametrize("test_data", DATA_ACT_TEST_DATA)
