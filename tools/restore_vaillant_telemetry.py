@@ -81,12 +81,8 @@ def describe(component):
     return version[1], contract, source, hook_source, tree, sensor_class, imported, hooked
 
 
-def stage_holiday_patch(component, version, profile):
-    """Preserve the optional TLI holiday protocol across fork releases."""
-    if version == "v0.9.21":
-        return False
-
-    patch_file = PATCH / profile.get("holiday_patch", "native_holiday.patch")
+def stage_reviewed_patch(component, version, patch_file, required_file, label):
+    """Apply a reviewed patch once, refusing conflicts or partial application."""
     patch_bytes = patch_file.read_bytes().replace(b"\r\n", b"\n")
     command = [
         "git", "-c", "core.autocrlf=false", "apply", "--no-index", "--ignore-space-change", "-p3",
@@ -98,15 +94,15 @@ def stage_holiday_patch(component, version, profile):
         [*command, "--check", "--reverse"],
         cwd=component, env=environment, input=patch_bytes, capture_output=True,
     )
-    helper_present = (component / "holiday.py").is_file()
+    helper_present = (component / required_file).is_file()
     if already_applied.returncode == 0 and helper_present:
         return False
     result = subprocess.run(
         command, cwd=component, env=environment, input=patch_bytes, capture_output=True,
     )
-    if result.returncode or not (component / "holiday.py").is_file():
+    if result.returncode or not (component / required_file).is_file():
         error = result.stderr.decode(errors="replace").strip()
-        raise PatchError(f"{version} changed the reviewed holiday integration: {error}")
+        raise PatchError(f"{version} changed the reviewed {label} integration: {error}")
     return True
 
 
@@ -149,8 +145,18 @@ def stage_patch(component, profiles=None):
     missing_helper = not energy.exists()
     if missing_helper:
         energy.write_bytes(canonical)
-    holiday_changed = stage_holiday_patch(component, version, profile)
-    return bool(insertions) or missing_helper or holiday_changed
+    holiday_changed = False
+    if version != "v0.9.21":
+        holiday_changed = stage_reviewed_patch(
+            component, version, PATCH / profile.get("holiday_patch", "native_holiday.patch"),
+            "holiday.py", "holiday",
+        )
+    history_changed = False
+    if history_patch := profile.get("data_act_history_patch"):
+        history_changed = stage_reviewed_patch(
+            component, version, PATCH / history_patch, "data_act.py", "Data Act history",
+        )
+    return bool(insertions) or missing_helper or holiday_changed or history_changed
 
 
 def snapshot(root):
