@@ -3,6 +3,7 @@ from myPyllant.enums import ZoneOperatingType
 DOMAIN = "mypyllant"
 OPTION_UPDATE_INTERVAL = "update_interval"
 OPTION_UPDATE_INTERVAL_DAILY = "update_interval_daily"
+OPTION_REFRESH_ENERGY_NIGHTLY = "refresh_energy_nightly"
 OPTION_REFRESH_DELAY = "refresh_delay"
 OPTION_DEFAULT_QUICK_VETO_DURATION = "quick_veto_duration"
 OPTION_DEFAULT_HOLIDAY_DURATION = "holiday_duration"
@@ -23,8 +24,17 @@ OPTION_FETCH_AMBISENSE_ROOMS = "fetch_ambisense_rooms"
 OPTION_FETCH_ENERGY_MANAGEMENT = "fetch_energy_management"
 OPTION_FETCH_EEBUS = "fetch_eebus"
 OPTION_FETCH_AMBISENSE_CAPABILITY = "fetch_ambisense_capability"
+OPTION_FETCH_DATA_ACT = "fetch_data_act"
+OPTION_DATA_ACT_NIGHTLY = "data_act_nightly"
+OPTION_ENERGY_SOURCE = "energy_source"
+ENERGY_SOURCE_API = "api"
+ENERGY_SOURCE_DATA_ACT = "data_act"
 DEFAULT_UPDATE_INTERVAL = 30 * 60  # in seconds
 DEFAULT_UPDATE_INTERVAL_DAILY = None  # Optional, in seconds
+DEFAULT_REFRESH_ENERGY_NIGHTLY = False
+DEFAULT_FETCH_DATA_ACT = False
+DEFAULT_DATA_ACT_NIGHTLY = False
+DEFAULT_ENERGY_SOURCE = ENERGY_SOURCE_API
 DEFAULT_REFRESH_DELAY = 5  # in seconds
 DEFAULT_MANUAL_COOLING_DURATION = 30  # in days
 DEFAULT_COUNTRY = "germany"
@@ -65,6 +75,12 @@ SERVICE_SET_VENTILATION_FAN_STAGE = "set_ventilation_fan_stage"
 SERVICE_EXPORT = "export"
 SERVICE_GENERATE_TEST_DATA = "generate_test_data"
 SERVICE_REPORT = "report"
+SERVICE_DATA_ACT_EXPORT = "data_act_export"
+DATA_ACT_EXPORT_DIR = "mypyllant"
+# Raw exports kept in DATA_ACT_EXPORT_DIR, ~20 MB each
+DATA_ACT_KEEP_EXPORTS = 7
+# Local hour of the nightly export, the minute is spread per config entry
+DATA_ACT_NIGHTLY_HOUR = 4
 
 WEEKDAYS_TO_RFC5545 = {
     "monday": "MO",

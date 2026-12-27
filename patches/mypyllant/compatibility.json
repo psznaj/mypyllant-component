@@ -14,5 +14,14 @@
     ],
     "sensor": "971653f5a894b69da8b62c3b88b85f15be221ded926754ddcbafefc5ee1d4f31",
     "coordinator": "2dfeebbb5d312388156f36ec38db78304d6578f11548dfe5d344db81ba6490b0"
+  },
+  "v0.9.28": {
+    "commit": "55f1a947cd12a019ea563bf7d03227e92452f87a",
+    "requirements": [
+      "myPyllant==0.9.24"
+    ],
+    "sensor": "971653f5a894b69da8b62c3b88b85f15be221ded926754ddcbafefc5ee1d4f31",
+    "coordinator": "b09e68d67270ec8195e5c6e5d7f292f4aa44899526e4bfc97b8b9ca1863970be",
+    "holiday_patch": "native_holiday_v0.9.28.patch"
   }
 }

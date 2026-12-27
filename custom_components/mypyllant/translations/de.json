@@ -16,6 +16,10 @@
       "login_endpoint_invalid": "Kein Login möglich mit diesem Land und Hersteller",
       "realm_invalid": "Für diesen Hersteller wird ein Land benötigt",
       "authentication_failed": "Login fehlgeschlagen, stimmen Benutzername & Passwort?",
+      "invalid_credentials": "myVAILLANT hat E-Mail Adresse oder Passwort abgelehnt ({detail}). Bitte in der myVAILLANT App ab- und wieder anmelden, und das Land wählen, in dem das Konto registriert wurde",
+      "altcha_failed": "Der Bot-Schutz des myVAILLANT Logins hat den Login abgelehnt ({detail}). Bitte in ein paar Minuten erneut versuchen",
+      "action_required": "myVAILLANT verlangt vor dem Login eine Aktion ({detail}). Bitte in der myVAILLANT App oder Website anmelden, die Aktion abschließen und erneut versuchen",
+      "login_rejected": "myVAILLANT hat den Login abgelehnt: {detail}",
       "unknown": "Unerwarteter Fehler, siehe Logs",
       "cannot_connect": "Der myVAILLANT Login ist nicht erreichbar, eventuell nur vorübergehend. Bitte später erneut versuchen",
       "country_not_supported": "Dieser Hersteller ist im gewählten Land nicht verfügbar. Unterstützte Länder: {countries}",
@@ -47,6 +51,7 @@
         "data": {
           "update_interval": "Intervall zwischen Updates in Sekunden (niedrige Werte führen zu 'Quota Exceeded' Fehlern)",
           "update_interval_daily": "Intervall zwischen Energiedaten Updates in Sekunden (niedrige Werte führen zu 'Quota Exceeded' Fehlern)",
+          "refresh_energy_nightly": "Energiedaten einmal pro Nacht um 00:30 aktualisieren (nur ohne Intervall zwischen Energiedaten Updates)",
           "refresh_delay": "Verzögerung bevor Daten nach einer Änderung aktualisiert werden",
           "quick_veto_duration": "Standard Dauer in Stunden für Quick Veto",
           "holiday_duration": "Standard Dauer in Tagen für Abwesenheitsmodus",
@@ -59,9 +64,16 @@
           "fetch_mpc": "Echtzeit-Stromverbrauch abrufen (nicht auf jedem System unterstützt)",
           "fetch_ambisense_rooms": "Ambisense Raumthermostate abrufen",
           "fetch_energy_management": "Energiemanagement-Daten abrufen",
-          "fetch_eebus": "EEBUS-Daten abrufen"
+          "fetch_eebus": "EEBUS-Daten abrufen",
+          "fetch_data_act": "EU-Data-Act-Sensoren aktivieren (Daten vom Vortag, nur EU, experimentell)",
+          "data_act_nightly": "EU-Data-Act-Export einmal pro Nacht herunterladen (benötigt EU-Data-Act-Sensoren)",
+          "energy_source": "Quelle der Energiesensoren"
         }
       }
+    },
+    "error": {
+      "energy_refresh_conflict": "Entweder ein Intervall zwischen Energiedaten Updates oder die nächtliche Aktualisierung setzen, nicht beides",
+      "data_act_required": "Aktiviere die EU-Data-Act-Sensoren, um sie nächtlich herunterzuladen oder als Energiequelle zu nutzen"
     }
   },
   "exceptions": {

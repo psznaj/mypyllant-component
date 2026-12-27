@@ -18,6 +18,7 @@ from myPyllant.api import (
 )
 from myPyllant.http_client import (
     AuthenticationFailed,
+    AuthenticationFailedReason,
     LoginEndpointInvalid,
     RealmInvalid,
 )
@@ -33,6 +34,7 @@ from .utils import is_transient_login_error
 
 from .const import (
     DEFAULT_REFRESH_DELAY,
+    DEFAULT_REFRESH_ENERGY_NIGHTLY,
     DEFAULT_TIME_PROGRAM_OVERWRITE,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
@@ -40,6 +42,15 @@ from .const import (
     OPTION_COUNTRY,
     OPTION_DEFAULT_QUICK_VETO_DURATION,
     OPTION_REFRESH_DELAY,
+    OPTION_REFRESH_ENERGY_NIGHTLY,
+    OPTION_FETCH_DATA_ACT,
+    DEFAULT_FETCH_DATA_ACT,
+    OPTION_DATA_ACT_NIGHTLY,
+    DEFAULT_DATA_ACT_NIGHTLY,
+    OPTION_ENERGY_SOURCE,
+    DEFAULT_ENERGY_SOURCE,
+    ENERGY_SOURCE_API,
+    ENERGY_SOURCE_DATA_ACT,
     OPTION_TIME_PROGRAM_OVERWRITE,
     OPTION_UPDATE_INTERVAL,
     OPTION_DEFAULT_HOLIDAY_DURATION,
@@ -122,6 +133,10 @@ OPTIONS_SCHEMA = vol.Schema(
             OPTION_UPDATE_INTERVAL_DAILY,
         ): positive_int,
         vol.Required(
+            OPTION_REFRESH_ENERGY_NIGHTLY,
+            default=DEFAULT_REFRESH_ENERGY_NIGHTLY,
+        ): bool,
+        vol.Required(
             OPTION_REFRESH_DELAY,
             default=DEFAULT_REFRESH_DELAY,
         ): positive_int,
@@ -182,6 +197,31 @@ OPTIONS_SCHEMA = vol.Schema(
             OPTION_FETCH_EEBUS,
             default=DEFAULT_FETCH_EEBUS,
         ): bool,
+        vol.Required(
+            OPTION_FETCH_DATA_ACT,
+            default=DEFAULT_FETCH_DATA_ACT,
+        ): bool,
+        vol.Required(
+            OPTION_DATA_ACT_NIGHTLY,
+            default=DEFAULT_DATA_ACT_NIGHTLY,
+        ): bool,
+        vol.Required(
+            OPTION_ENERGY_SOURCE,
+            default=DEFAULT_ENERGY_SOURCE,
+        ): selector.SelectSelector(
+            selector.SelectSelectorConfig(
+                options=[
+                    selector.SelectOptionDict(
+                        value=ENERGY_SOURCE_API, label="myVAILLANT API"
+                    ),
+                    selector.SelectOptionDict(
+                        value=ENERGY_SOURCE_DATA_ACT,
+                        label="EU Data Act (previous day)",
+                    ),
+                ],
+                mode=selector.SelectSelectorMode.LIST,
+            ),
+        ),
     }
 )
 
@@ -197,15 +237,39 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Manage the options."""
+        errors: dict[str, str] = {}
         if user_input is not None:
-            return self.async_create_entry(data=user_input)
+            if user_input.get(OPTION_UPDATE_INTERVAL_DAILY) and user_input.get(
+                OPTION_REFRESH_ENERGY_NIGHTLY
+            ):
+                errors["base"] = "energy_refresh_conflict"
+            elif not user_input.get(OPTION_FETCH_DATA_ACT) and (
+                user_input.get(OPTION_DATA_ACT_NIGHTLY)
+                or user_input.get(OPTION_ENERGY_SOURCE) == ENERGY_SOURCE_DATA_ACT
+            ):
+                errors["base"] = "data_act_required"
+            else:
+                return self.async_create_entry(data=user_input)
 
         return self.async_show_form(
             step_id="init",
             data_schema=self.add_suggested_values_to_schema(
-                OPTIONS_SCHEMA, self.config_entry.options
+                OPTIONS_SCHEMA, user_input or self.config_entry.options
             ),
+            errors=errors,
         )
+
+
+# Form errors for the reasons Keycloak gives for rejecting a login, others are authentication_failed
+AUTHENTICATION_FAILED_ERRORS = {
+    AuthenticationFailedReason.INVALID_CREDENTIALS: "invalid_credentials",
+    AuthenticationFailedReason.ALTCHA_FAILED: "altcha_failed",
+    AuthenticationFailedReason.ACTION_REQUIRED: "action_required",
+    AuthenticationFailedReason.REJECTED: "login_rejected",
+    AuthenticationFailedReason.ERROR_PAGE: "login_rejected",
+    # The login page is down for maintenance
+    AuthenticationFailedReason.NO_LOGIN_FORM: "cannot_connect",
+}
 
 
 class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ignore
@@ -227,8 +291,9 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ignore
         """
         try:
             return await validate_input(self.hass, user_input), {}, {}
-        except AuthenticationFailed:
-            return None, {"base": "authentication_failed"}, {}
+        except AuthenticationFailed as e:
+            error = AUTHENTICATION_FAILED_ERRORS.get(e.reason, "authentication_failed")
+            return None, {"base": error}, {"detail": e.detail or ""}
         except LoginEndpointInvalid as e:
             if is_transient_login_error(e):
                 return None, {"base": "cannot_connect"}, {}

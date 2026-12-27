@@ -42,6 +42,10 @@
       "login_endpoint_invalid": "No login method was found for this combination of brand and country",
       "realm_invalid": "This brand requires a country to be selected",
       "authentication_failed": "Authentication failed, check your username and password and make sure you selected the right country and device brand",
+      "invalid_credentials": "myVAILLANT rejected the e-mail address or password ({detail}). Check them by logging out of the myVAILLANT app and logging in again, and select the country your account was registered in",
+      "altcha_failed": "The bot protection of the myVAILLANT login rejected the login ({detail}). Try again in a few minutes",
+      "action_required": "myVAILLANT asks for an action before logging in ({detail}). Log in to the myVAILLANT app or website, complete it, then try again",
+      "login_rejected": "myVAILLANT rejected the login: {detail}",
       "already_configured": "There's already a hub for this user configured",
       "another_user": "There's already a hub for this user configured",
       "unknown": "Unexpected error",
@@ -72,6 +76,7 @@
         "data": {
           "update_interval": "Seconds between live data updates (lowering risks 'quota exceeded' errors and temporary bans)",
           "update_interval_daily": "Seconds between energy data updates (lowering risks 'quota exceeded' errors and temporary bans)",
+          "refresh_energy_nightly": "Refresh energy data once per night at 00:30 (only without seconds between energy data updates)",
           "refresh_delay": "Delay in seconds before refreshing data after updates",
           "quick_veto_duration": "Default duration in hours for quick veto",
           "holiday_duration": "Default duration in days for away mode",
@@ -89,9 +94,16 @@
           "fetch_ambisense_capability": "Fetch Ambisense Capability",
           "fetch_ambisense_rooms": "Fetch Ambisense Room Thermostats",
           "fetch_energy_management": "Fetch Energy Management Data",
-          "fetch_eebus": "Fetch EEBUS Data"
+          "fetch_eebus": "Fetch EEBUS Data",
+          "fetch_data_act": "Enable EU Data Act sensors (previous day's data, EU only, experimental)",
+          "data_act_nightly": "Download the EU Data Act export once per night (needs EU Data Act sensors)",
+          "energy_source": "Source of energy sensors"
         }
       }
+    },
+    "error": {
+      "energy_refresh_conflict": "Set either seconds between energy data updates or the nightly energy data refresh, not both",
+      "data_act_required": "Enable EU Data Act sensors to download them nightly or to use them as energy source"
     }
   },
   "exceptions": {
