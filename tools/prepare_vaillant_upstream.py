@@ -12,7 +12,9 @@ import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
 
-from restore_vaillant_telemetry import PATCH, PatchError, describe, restore
+from restore_vaillant_telemetry import (
+    PATCH, PatchError, describe, require_preserved_patches, restore, upstream_version_key,
+)
 
 
 UPSTREAM = "https://github.com/signalkraft/mypyllant-component.git"
@@ -30,10 +32,14 @@ def qualify(profiles, tag, commit, contract):
     if known := profiles.get(tag):
         if known.get("commit") != commit:
             raise PatchError(f"{tag} no longer points at the reviewed upstream commit")
+        require_preserved_patches(tag, known)
         return profiles
-    for known in profiles.values():
+    for known_tag in sorted(profiles, key=upstream_version_key, reverse=True):
+        known = profiles[known_tag]
         if all(known.get(key) == value for key, value in contract.items()):
-            return dict(profiles, **{tag: dict(known, commit=commit)})
+            candidate = dict(known, commit=commit)
+            require_preserved_patches(tag, candidate)
+            return dict(profiles, **{tag: candidate})
     raise PatchError(f"{tag} {commit} needs a compatibility review. Observed {json.dumps(contract)}")
 
 

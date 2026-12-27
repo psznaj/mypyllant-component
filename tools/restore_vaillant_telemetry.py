@@ -29,6 +29,21 @@ class PatchError(Exception):
     """A candidate cannot be prepared or safely installed."""
 
 
+def upstream_version_key(tag):
+    """Order stable upstream tags numerically (v0.9.30 follows v0.9.9)."""
+    return tuple(int(part) for part in tag[1:].split("."))
+
+
+def require_preserved_patches(version, profile):
+    """The Data Act generation of the fork must always retain both protocol patches."""
+    if upstream_version_key(version) < (0, 9, 28):
+        return
+    for key in ("holiday_patch", "data_act_history_patch"):
+        name = profile.get(key)
+        if not isinstance(name, str) or Path(name).name != name or not (PATCH / name).is_file():
+            raise PatchError(f"{version} requires a reviewed {key}")
+
+
 def named_class(tree, name):
     matches = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == name]
     if len(matches) != 1:
@@ -113,6 +128,7 @@ def stage_patch(component, profiles=None):
     profile = profiles.get(version)
     if profile is None:
         raise PatchError(f"{version} has no approved compatibility profile")
+    require_preserved_patches(version, profile)
     for key, actual in contract.items():
         if actual != profile.get(key):
             raise PatchError(f"{version} changed the reviewed {key} contract")
