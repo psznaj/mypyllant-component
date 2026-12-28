@@ -89,8 +89,12 @@ class TestUpdateProtection(unittest.TestCase):
             shutil.copytree(COMPONENT, candidate)
             source = candidate / "data_act.py"
             original = source.read_text(encoding="utf-8")
-            hook = "        async_import_daily_history(hass, data, system_coordinator)"
+            hook = (
+                "            async_import_daily_history(hass, day, system_coordinator)"
+            )
             self.assertEqual(original.count(hook), 1)
-            source.write_text(original.replace(hook, "        pass"), encoding="utf-8")
+            source.write_text(
+                original.replace(hook, "            pass"), encoding="utf-8"
+            )
             with self.assertRaisesRegex(PatchError, "Data Act history"):
                 stage_patch(candidate, self.profiles)

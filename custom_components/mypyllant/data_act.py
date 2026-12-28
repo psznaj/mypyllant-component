@@ -11,9 +11,11 @@ import hashlib
 import json
 import logging
 import re
+from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from math import isfinite
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -49,8 +51,10 @@ from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
 )
 from myPyllant.data_act import (
+    MAX_SAMPLE_GAP,
     DataActData,
     DataActExport,
+    DataPointReading,
     DeviceSummary,
     EnergyKey,
     EnergyReading,
@@ -127,6 +131,122 @@ def load_export(path: Path) -> DataActExport:
         return DataActExport.from_dict(json.load(fh))
 
 
+@dataclass
+class DataActDataWithHistory(DataActData):
+    """The latest export and independently validated UTC-day history."""
+
+    daily_history: list[DataActData] = field(default_factory=list)
+
+
+def utc_day(timestamp: datetime) -> datetime:
+    return timestamp.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def complete_signal_day(readings: list[DataPointReading], day: datetime) -> bool:
+    timestamps = sorted({reading.timestamp.astimezone(UTC) for reading in readings})
+    return (
+        len({timestamp.hour for timestamp in timestamps}) == 24
+        and timestamps[0] - day <= MAX_SAMPLE_GAP
+        and day + timedelta(days=1) - timestamps[-1] <= MAX_SAMPLE_GAP
+        and all(
+            following - current <= MAX_SAMPLE_GAP
+            for current, following in pairwise(timestamps)
+        )
+    )
+
+
+def parse_daily_history(
+    export: DataActExport, data: DataActData, previous: DataActExport | None
+) -> list[DataActData]:
+    """Partition an overlapping portal export by UTC day and meter/signal coverage."""
+    energy_by_day: dict[datetime, list[EnergyReading]] = defaultdict(list)
+    baseline_candidates: dict[datetime, dict[EnergyKey, list[EnergyReading]]] = (
+        defaultdict(lambda: defaultdict(list))
+    )
+    for reading in data.energy_readings:
+        energy_by_day[utc_day(reading.timestamp)].append(reading)
+    for reading in [
+        *(previous.energy_readings() if previous else []),
+        *data.energy_readings,
+    ]:
+        if reading.timestamp.astimezone(UTC).hour == 23:
+            next_day = utc_day(reading.timestamp) + timedelta(days=1)
+            baseline_candidates[next_day][reading.key].append(reading)
+
+    signal_names = {
+        "flameCompressor",
+        "flameCompressorOnInHeating",
+        "flameCompressorOnInTankLoading",
+        "CompressorFrequencySignal",
+    }
+    signals_by_day: dict[
+        datetime, dict[tuple[str, str], dict[str, list[DataPointReading]]]
+    ] = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+    for sample in export.data_point_readings():
+        if sample.name in signal_names:
+            signals_by_day[utc_day(sample.timestamp)][
+                sample.system_id, sample.device_id
+            ][sample.name].append(sample)
+
+    days = []
+    for day in sorted(energy_by_day.keys() | signals_by_day.keys()):
+        readings = energy_by_day[day]
+        baseline = {}
+        for key, candidates in baseline_candidates[day].items():
+            latest = max(candidates, key=lambda reading: reading.timestamp)
+            if all(
+                candidate.value == latest.value
+                for candidate in candidates
+                if candidate.timestamp == latest.timestamp
+            ):
+                baseline[key] = latest
+
+        timestamps = [reading.timestamp for reading in readings]
+        summaries = []
+        for signals in signals_by_day[day].values():
+            complete = {}
+            for name, samples in signals.items():
+                timestamps.extend(sample.timestamp for sample in samples)
+                if not complete_signal_day(samples, day):
+                    continue
+                if name == "CompressorFrequencySignal":
+                    valid = all(
+                        (value := sample.numeric_value) is not None
+                        and isfinite(value)
+                        and value >= 0
+                        for sample in samples
+                    )
+                else:
+                    valid = all(sample.is_on is not None for sample in samples)
+                if valid:
+                    complete[name] = samples
+            if "flameCompressor" in complete:
+                summaries.append(
+                    DeviceSummary.from_readings(
+                        sorted(
+                            (
+                                sample
+                                for samples in complete.values()
+                                for sample in samples
+                            ),
+                            key=lambda sample: sample.timestamp,
+                        )
+                    )
+                )
+
+        days.append(
+            DataActData(
+                system_ids=data.system_ids,
+                start=min(timestamps),
+                end=max(timestamps),
+                energy_readings=readings,
+                previous_energy_readings=baseline,
+                device_summaries=summaries,
+            )
+        )
+    return days
+
+
 def parse_export(
     directory: Path, export: DataActExport | None = None
 ) -> DataActData | None:
@@ -144,7 +264,18 @@ def parse_export(
         return None
     previous_files = [f for f in files if f.name < export.file_name]
     previous = load_export(previous_files[-1]) if previous_files else None
-    return export.parse(previous)
+    data = export.parse(previous)
+    return DataActDataWithHistory(
+        system_ids=data.system_ids,
+        start=data.start,
+        end=data.end,
+        energy_readings=data.energy_readings,
+        previous_energy_readings=data.previous_energy_readings,
+        series=data.series,
+        device_summaries=data.device_summaries,
+        system_summaries=data.system_summaries,
+        daily_history=parse_daily_history(export, data, previous),
+    )
 
 
 def nightly_minute(entry_id: str) -> int:
@@ -512,16 +643,18 @@ def async_import_series_statistics(
                     for hour, v in sorted(hourly.items())
                 ],
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             _LOGGER.warning(
                 "Could not import EU Data Act statistics %s",
                 statistic_id,
                 exc_info=True,
             )
-    try:
-        async_import_daily_history(hass, data, system_coordinator)
-    except Exception:
-        _LOGGER.warning("Could not import daily EU Data Act history", exc_info=True)
+    days = data.daily_history if isinstance(data, DataActDataWithHistory) else [data]
+    for day in days:
+        try:
+            async_import_daily_history(hass, day, system_coordinator)
+        except Exception:
+            _LOGGER.warning("Could not import daily EU Data Act history", exc_info=True)
 
 
 class DataActEntity(CoordinatorEntity[DataActCoordinator]):
