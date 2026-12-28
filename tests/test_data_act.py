@@ -56,6 +56,7 @@ from custom_components.mypyllant.data_act import (
     SERIES_NAMES,
     DataActCoordinator,
     async_import_daily_history,
+    async_import_series_statistics,
     complete_daily_meter_wh,
     daily_electrical_and_cop,
     nightly_minute,
@@ -616,9 +617,10 @@ async def test_data_act_first_and_nightly_export(
                 minute=nightly_minute(config_entry.entry_id),
                 second=0,
                 microsecond=0,
-            ),
+            )
+            + datetime.timedelta(seconds=5),
         )
-        await hass.async_block_till_done()
+        await hass.async_block_till_done(wait_background_tasks=True)
         assert get_export.call_count == 2
 
         await hass.config_entries.async_unload(config_entry.entry_id)
@@ -905,3 +907,165 @@ async def test_first_export_imports_compressor_but_not_partial_daily_energy(hass
     ]
     assert len(ids) == 6
     assert all("compressor_" in key for key in ids)
+
+
+def multiday_portal_export():
+    """The portal sends two days of EMF and one day of eBUS in a single export."""
+    data, system = daily_history_fixture()
+    records = []
+    last_readings = data.last_readings()
+    for reading in data.energy_readings:
+        delta = last_readings[reading.key].value - 100000
+        for day_offset in (0, 1):
+            records.append(
+                DataActRecord(
+                    topic="end-user-system-emf.inbound",
+                    timestamp=reading.timestamp + datetime.timedelta(days=day_offset),
+                    message_value={
+                        "eventPayload": {
+                            "systemId": reading.system_id,
+                            "deviceSerialNumber": reading.device_serial_number,
+                            "ebusId": reading.ebus_id,
+                            "energyType": reading.energy_type,
+                            "operationMode": reading.operation_mode,
+                            "energyValue": reading.value + day_offset * delta,
+                        }
+                    },
+                )
+            )
+    for minute in range(1, 24 * 60, 5):
+        running = 60 <= minute < 9 * 60
+        heating = running and minute < 7 * 60
+        values = {
+            "flameCompressor": "on" if running else "off",
+            "flameCompressorOnInHeating": "on" if heating else "off",
+            "flameCompressorOnInTankLoading": "on"
+            if running and not heating
+            else "off",
+            "CompressorFrequencySignal": "35" if running else "0",
+        }
+        records.append(
+            DataActRecord(
+                topic="ebus.responses.interpreted",
+                timestamp=DAILY_DAY + datetime.timedelta(minutes=minute),
+                message_value={
+                    "eventPayload": {
+                        "systemId": "system",
+                        "device": {
+                            "deviceId": "outdoor",
+                            "serialNumber": "outdoor",
+                            "eBusId": "ebus",
+                        },
+                    },
+                    "dataPoint": [
+                        {"name": name, "valueUnitMap": [{"value": value}]}
+                        for name, value in values.items()
+                    ],
+                },
+            )
+        )
+    return DataActExport(system_ids=["system"], records=records), system
+
+
+async def test_multiday_export_imports_independent_complete_utc_days(hass, tmp_path):
+    export, system = multiday_portal_export()
+    store_export(tmp_path, export)
+    parsed = parse_export(tmp_path)
+    assert parsed is not None
+    assert parsed.start.date() != parsed.end.date()
+    with mock.patch(
+        "custom_components.mypyllant.data_act.async_add_external_statistics"
+    ) as add_statistics:
+        async_import_series_statistics(hass, parsed, SimpleNamespace(data=[system]))
+    rows = {
+        c.args[1]["statistic_id"]: c.args[2]
+        for c in add_statistics.call_args_list
+        if "_data_act_daily_" in c.args[1]["statistic_id"]
+    }
+    expected_energy = {
+        "electrical_energy_heating": 12.0,
+        "electrical_energy_domestic_hot_water": 4.0,
+        "cop_heating": 2.83,
+        "cop_domestic_hot_water": 3.0,
+    }
+    expected_compressor = {
+        "compressor_runtime": 8.0,
+        "compressor_runtime_heating": 6.0,
+        "compressor_runtime_dhw": 2.0,
+        "compressor_starts": 1,
+        "compressor_frequency_mean": 35.0,
+        "compressor_frequency_max": 35.0,
+    }
+    assert len(rows) == len(expected_energy) + len(expected_compressor)
+    for suffix, value in expected_energy.items():
+        assert rows[f"{DOMAIN}:system_data_act_daily_{suffix}"] == [
+            {
+                "start": DAILY_DAY + datetime.timedelta(days=1),
+                "mean": value,
+                "min": value,
+                "max": value,
+            }
+        ]
+    for suffix, value in expected_compressor.items():
+        assert rows[f"{DOMAIN}:system_outdoor_data_act_daily_{suffix}"] == [
+            {"start": DAILY_DAY, "mean": value, "min": value, "max": value}
+        ]
+
+
+async def test_multiday_export_does_not_publish_incomplete_compressor_signal(
+    hass, tmp_path
+):
+    export, system = multiday_portal_export()
+    for record in export.records:
+        if (
+            record.topic == "ebus.responses.interpreted"
+            and record.timestamp.hour == 5
+            and 10 <= record.timestamp.minute <= 40
+        ):
+            record.message_value["dataPoint"] = [
+                point
+                for point in record.message_value["dataPoint"]
+                if point["name"] != "flameCompressorOnInTankLoading"
+            ]
+    store_export(tmp_path, export)
+    parsed = parse_export(tmp_path)
+    with mock.patch(
+        "custom_components.mypyllant.data_act.async_add_external_statistics"
+    ) as add_statistics:
+        async_import_series_statistics(hass, parsed, SimpleNamespace(data=[system]))
+    ids = {c.args[1]["statistic_id"] for c in add_statistics.call_args_list}
+    assert f"{DOMAIN}:system_outdoor_data_act_daily_compressor_runtime" in ids
+    assert f"{DOMAIN}:system_outdoor_data_act_daily_compressor_runtime_dhw" not in ids
+    assert f"{DOMAIN}:system_data_act_daily_electrical_energy_heating" in ids
+
+
+async def test_multiday_export_rejects_conflicting_previous_hour(hass, tmp_path):
+    export, system = multiday_portal_export()
+    conflicting = next(
+        record
+        for record in export.records
+        if record.topic == "end-user-system-emf.inbound"
+        and record.timestamp == DAILY_DAY + datetime.timedelta(hours=23, minutes=30)
+        and record.message_value["eventPayload"]["deviceSerialNumber"] == "outdoor"
+        and record.message_value["eventPayload"]["energyType"] == ELECTRIC
+        and record.message_value["eventPayload"]["operationMode"] == "HEATING"
+    )
+    duplicate = DataActRecord.from_api(conflicting.to_dict())
+    duplicate.message_value = {
+        "eventPayload": {
+            **conflicting.message_value["eventPayload"],
+            "energyValue": 999999,
+        }
+    }
+    export.records.append(duplicate)
+    store_export(tmp_path, export)
+    with mock.patch(
+        "custom_components.mypyllant.data_act.async_add_external_statistics"
+    ) as add_statistics:
+        async_import_series_statistics(
+            hass, parse_export(tmp_path), SimpleNamespace(data=[system])
+        )
+    ids = {c.args[1]["statistic_id"] for c in add_statistics.call_args_list}
+    assert f"{DOMAIN}:system_data_act_daily_electrical_energy_heating" not in ids
+    assert f"{DOMAIN}:system_data_act_daily_cop_heating" not in ids
+    assert f"{DOMAIN}:system_data_act_daily_electrical_energy_domestic_hot_water" in ids
